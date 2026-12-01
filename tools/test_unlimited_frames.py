@@ -1,7 +1,9 @@
 from pathlib import Path
 from PIL import Image, ImageDraw
-import sys
+import io
 import json
+import math
+import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,70 +22,202 @@ def make_gif(name, count, duration=60):
     frames[0].save(gif, save_all=True, append_images=frames[1:], duration=duration, loop=0)
     return gif
 
-def check_chain(common, segments):
-    # Crossfade handoff: wait(i) -> show(i+1) -> hide(i) -> wait(i+1).
-    # The next carriage fades in over the current one before it fades out.
-    for i in range(segments):
+def load_pack(out):
+    pack = zipfile.ZipFile(out)
+    return pack, json.loads(pack.read('ui/chouiui/chouiui_common.json'))
+
+def check_common(common, n, l_len, fps):
+    # One shared flipbook drives every carriage, so frames always advance
+    # in the original GIF order.
+    fb = common['inventory_flipbook']
+    assert fb['frame_count'] == l_len, (fb, l_len)
+    assert fb['frame_step'] == converter.FRAME_W
+    assert fb['fps'] == fps
+    controls = common['java_bg_animated']['controls']
+    images = [list(c.values())[0] for c in controls if any(k.startswith('sheet_image_') for k in c)]
+    assert len(images) == n
+    for i, image in enumerate(images):
+        assert image['uv'] == '@chouiui.inventory_flipbook'
+        assert image['alpha'] == (1 if i == 0 else 0)
+        assert image['disable_anim_fast_forward'] is True
+        if n == 1:
+            # Single carriage: seamless static flipbook loop, no anims at all.
+            assert 'anims' not in image or not image['anims']
+            continue
         anim = f'segment_{i:02d}'
-        nxt = f'segment_{(i + 1) % segments:02d}'
-        if segments == 1:
-            assert common[f'{anim}_wait']['next'] == f'@chouiui.{anim}_hide'
-            assert common[f'{anim}_hide']['next'] == f'@chouiui.{anim}_show'
-            assert common[f'{anim}_show']['next'] == f'@chouiui.{anim}_wait'
+        assert image['anims'] == [f'@chouiui.{anim}_wait_first']
+        window = l_len / float(fps)
+        period = window * n
+        fade = min(converter.MAX_FADE, window / 4.0)
+        wf = common[f'{anim}_wait_first']
+        assert wf['anim_type'] == 'wait'
+        if i == 0:
+            assert abs(wf['duration'] - window) < 1e-9
+            assert wf['next'] == f'@chouiui.{anim}_hide'
         else:
-            assert common[f'{anim}_wait']['next'] == f'@chouiui.{nxt}_show'
-            assert common[f'{nxt}_show']['next'] == f'@chouiui.{anim}_hide'
-            assert common[f'{anim}_hide']['next'] == f'@chouiui.{nxt}_wait'
+            assert abs(wf['duration'] - window * i) < 1e-9
+            assert wf['next'] == f'@chouiui.{anim}_show'
+        show = common[f'{anim}_show']
+        assert show['next'] == f'@chouiui.{anim}_wait_b'
+        assert abs(show['duration'] - fade) < 1e-9
+        assert show['from'] == 0 and show['to'] == 1
+        assert abs(common[f'{anim}_wait_b']['duration'] - (window - fade)) < 1e-9
+        assert common[f'{anim}_wait_b']['next'] == f'@chouiui.{anim}_hide'
+        hide = common[f'{anim}_hide']
+        assert hide['next'] == f'@chouiui.{anim}_wait_a'
+        assert hide['from'] == 1 and hide['to'] == 0
+        assert abs(common[f'{anim}_wait_a']['duration'] - (period - window - fade)) < 1e-9
+        assert common[f'{anim}_wait_a']['next'] == f'@chouiui.{anim}_show'
+        # Every wait is strictly positive: the relay can never stall.
+        for key in ('wait_first', 'wait_b', 'wait_a'):
+            assert common[f'{anim}_{key}']['duration'] > 0
+    return images
 
-# Case 1: 24 frames -> 2 carriages (23 + 1), nothing dropped.
-gif = make_gif('twenty-four.gif', 24)
-out = root / 'twenty-four.mcpack'
-info = converter.probe(str(gif))
-assert info.original_count == 24
-assert info.frame_count == 24
-result = converter.convert(str(gif), str(out))
-assert result.frame_count == 24
-assert out.exists() and out.stat().st_size > 0
-with zipfile.ZipFile(out) as pack:
-    names = set(pack.namelist())
-    assert 'textures/ui/inventory_flipbook_00.png' in names
-    assert 'textures/ui/inventory_flipbook_01.png' in names
-    common = json.loads(pack.read('ui/chouiui/chouiui_common.json'))
-    assert common['inventory_flipbook_00']['frame_count'] == 23
-    assert common['inventory_flipbook_01']['frame_count'] == 1
-    check_chain(common, 2)
-print(f'PASS: {result.original_count} original frames -> {result.frame_count} segmented flipbook frames')
+def carriage_alpha(common, i, n, l_len, fps, t):
+    """Alpha of carriage i at time t, replaying its own chain exactly."""
+    if n == 1:
+        return 1.0
+    window = l_len / float(fps)
+    period = window * n
+    fade = min(converter.MAX_FADE, window / 4.0)
+    start = window * i
+    # Show/hide starts on every loop, derived from the chain durations.
+    if i == 0:
+        # First pass starts visible (static alpha 1, straight to hide);
+        # its first fade-in show only happens at the next loop boundary.
+        shows = [m * period for m in range(1, 64)]
+    else:
+        shows = [start + m * period for m in range(0, 64)]
+    hides = [window * i + window + m * period for m in range(0, 64)]
+    alpha = 1.0 if i == 0 else 0.0
+    events = [(s, 'show') for s in shows] + [(h, 'hide') for h in hides]
+    events.sort()
+    state = 1 if i == 0 else 0
+    for when, kind in events:
+        if when > t:
+            break
+        if kind == 'show':
+            state = 1
+        else:
+            state = 0
+        if kind == 'show' and t < when + fade:
+            return min(1.0, (t - when) / fade if fade > 0 else 1.0)
+        if kind == 'hide' and t < when + fade:
+            return max(0.0, 1.0 - (t - when) / fade if fade > 0 else 0.0)
+    return float(state)
 
-# Case 2: 200 frames -> 9 carriages, every frame kept (no resampling).
-gif200 = make_gif('two-hundred.gif', 200)
-out200 = root / 'two-hundred.mcpack'
-info200 = converter.probe(str(gif200))
-assert info200.original_count == 200
-assert info200.frame_count == 200
-result200 = converter.convert(str(gif200), str(out200))
-assert result200.frame_count == 200, f'frames dropped: {result200.frame_count}'
-with zipfile.ZipFile(out200) as pack:
-    flipbooks = sorted(n for n in pack.namelist() if n.startswith('textures/ui/inventory_flipbook_'))
-    assert len(flipbooks) == 9, flipbooks
-    common = json.loads(pack.read('ui/chouiui/chouiui_common.json'))
-    counts = [common[f'inventory_flipbook_{i:02d}']['frame_count'] for i in range(9)]
-    assert sum(counts) == 200, counts
-    assert counts[-1] == 200 - 8 * 23, counts
-    check_chain(common, 9)
-    # Quality: every carriage stays inside the safe atlas width.
-    from PIL import Image
-    import io
-    for name in flipbooks:
-        with Image.open(io.BytesIO(pack.read(name))) as im:
-            assert im.size[0] <= converter.MAX_TEXTURE_WIDTH, (name, im.size)
-print(f'PASS: 200 frames kept in {len(flipbooks)} carriages {counts}')
+def simulate(common, n, l_len, fps, seconds, tick=1/240):
+    """Replay the metronome relay and assert the screen never blanks, never
+    double-shows two solid carriages, and always shows the right frames."""
+    window = l_len / float(fps)
+    period = window * n
+    fade = min(converter.MAX_FADE, window / 4.0)
+    t = 0.0
+    checked = 0
+    while t < seconds:
+        alphas = [carriage_alpha(common, i, n, l_len, fps, t) for i in range(n)]
+        solid = [i for i, a in enumerate(alphas) if a >= 0.99]
+        assert len(solid) <= 1, (t, alphas)          # never two solid carriages
+        assert max(alphas) >= 0.45, (t, alphas)      # never a blank flash
+        if solid:
+            i = solid[0]
+            pos = int(math.floor(t * fps)) % (n * l_len)
+            # Away from the seams the visible carriage and its local frame
+            # must match the GIF timeline exactly.
+            near_seam = min((t - window * k) % period for k in range(n + 1)) <= fade + tick
+            near_seam = near_seam or min((t - window * k) % period for k in range(n + 1)) >= period - fade - tick
+            if not near_seam:
+                assert i == pos // l_len, (t, i, pos)
+                local = int(math.floor((t * fps) % l_len))
+                assert local == pos % l_len, (t, local, pos)
+                checked += 1
+        t += tick
+    return checked
 
-# Case 3: single carriage keeps the original v1.0 loop.
+# Case 1: 10 frames -> 1 carriage, seamless static loop (template v1.0).
 gif10 = make_gif('ten.gif', 10)
 out10 = root / 'ten.mcpack'
 result10 = converter.convert(str(gif10), str(out10))
-assert result10.frame_count == 10
-with zipfile.ZipFile(out10) as pack:
-    common = json.loads(pack.read('ui/chouiui/chouiui_common.json'))
-    check_chain(common, 1)
-print('PASS: single-carriage loop intact')
+assert result10.frame_count == 10 and result10.original_count == 10
+pack, common = load_pack(out10)
+names = set(pack.namelist())
+assert 'textures/ui/inventory_flipbook_00.png' in names
+check_common(common, 1, 10, result10.fps)
+with Image.open(io.BytesIO(pack.read('textures/ui/inventory_flipbook_00.png'))) as im:
+    assert im.size == (10 * converter.FRAME_W, converter.FRAME_H), im.size
+print('PASS: 10 frames -> 1 seamless carriage (static flipbook loop)')
+
+# Case 2: 24 frames -> 2 equal carriages of 12, no padding needed.
+gif24 = make_gif('twenty-four.gif', 24)
+out24 = root / 'twenty-four.mcpack'
+info24 = converter.probe(str(gif24))
+assert info24.original_count == 24 and info24.frame_count == 24 and not info24.resampled
+result24 = converter.convert(str(gif24), str(out24))
+assert result24.frame_count == 24
+pack, common = load_pack(out24)
+names = set(pack.namelist())
+assert 'textures/ui/inventory_flipbook_00.png' in names
+assert 'textures/ui/inventory_flipbook_01.png' in names
+check_common(common, 2, 12, result24.fps)
+with Image.open(io.BytesIO(pack.read('textures/ui/inventory_flipbook_00.png'))) as im:
+    assert im.size == (12 * converter.FRAME_W, converter.FRAME_H), im.size
+checked = simulate(common, 2, 12, result24.fps, seconds=6)
+print(f'PASS: 24 frames -> 2 equal carriages of 12, {checked} frame checks clean')
+
+# Case 3: 200 frames -> 9 carriages of 23 (last padded 16 + 7), nothing dropped.
+gif200 = make_gif('two-hundred.gif', 200)
+out200 = root / 'two-hundred.mcpack'
+info200 = converter.probe(str(gif200))
+assert info200.original_count == 200 and info200.frame_count == 200
+result200 = converter.convert(str(gif200), str(out200))
+assert result200.frame_count == 200, f'frames dropped: {result200.frame_count}'
+pack, common = load_pack(out200)
+flipbooks = sorted(k for k in pack.namelist() if k.startswith('textures/ui/inventory_flipbook_'))
+assert len(flipbooks) == 9, flipbooks
+check_common(common, 9, 23, result200.fps)
+from PIL import Image as PILImage
+for k, name in enumerate(flipbooks):
+    with PILImage.open(io.BytesIO(pack.read(name))) as im:
+        assert im.size[0] <= converter.MAX_TEXTURE_WIDTH, (name, im.size)
+        assert im.size == (23 * converter.FRAME_W, converter.FRAME_H), (name, im.size)
+# Pad columns must be exact copies of the last real frame (lossless hold).
+with PILImage.open(io.BytesIO(pack.read(flipbooks[-1]))) as im:
+    last_real = 200 - 8 * 23  # 16
+    pad_col = im.crop((last_real * converter.FRAME_W, 0, (last_real + 1) * converter.FRAME_W, converter.FRAME_H))
+    real_col = im.crop(((last_real - 1) * converter.FRAME_W, 0, last_real * converter.FRAME_W, converter.FRAME_H))
+    assert list(pad_col.getdata()) == list(real_col.getdata()), 'pad frame differs from last real frame'
+checked = simulate(common, 9, 23, result200.fps, seconds=12)
+print(f'PASS: 200 frames kept in {len(flipbooks)} equal carriages, {checked} frame checks clean, pad hold lossless')
+
+# Case 4: 47 frames -> 3 carriages of 16 (last 15 real + 1 pad).
+gif47 = make_gif('forty-seven.gif', 47)
+out47 = root / 'forty-seven.mcpack'
+result47 = converter.convert(str(gif47), str(out47))
+assert result47.frame_count == 47
+pack, common = load_pack(out47)
+flipbooks = sorted(k for k in pack.namelist() if k.startswith('textures/ui/inventory_flipbook_'))
+assert len(flipbooks) == 3, flipbooks
+check_common(common, 3, 16, result47.fps)
+checked = simulate(common, 3, 16, result47.fps, seconds=10)
+print(f'PASS: 47 frames -> 3 carriages of 16, {checked} frame checks clean')
+
+# Case 5: 5 frames at high fps edge (e.g. fast GIF) still yields valid waits.
+gif5fast = make_gif('five-fast.gif', 5, duration=10)
+out5 = root / 'five-fast.mcpack'
+result5 = converter.convert(str(gif5fast), str(out5))
+assert result5.frame_count == 5
+pack, common = load_pack(out5)
+check_common(common, 1, 5, result5.fps)
+print('PASS: fast 5-frame GIF -> 1 seamless carriage')
+
+# Quality guard: atlas columns are pixel-exact lossless compositions of the
+# original frames (LANCZOS + PNG, no re-quantization).
+frames, _ = converter.read_frames(str(gif24))
+lines = converter.load_lines_overlay()
+pack, common = load_pack(out24)
+with PILImage.open(io.BytesIO(pack.read('textures/ui/inventory_flipbook_00.png'))) as im:
+    for k in (0, 5, 11):
+        expected = converter.compose_frame(frames[k], lines)
+        column = im.crop((k * converter.FRAME_W, 0, (k + 1) * converter.FRAME_W, converter.FRAME_H)).convert('RGBA')
+        assert list(column.getdata()) == list(expected.getdata()), f'frame {k} not lossless'
+print('PASS: atlas columns are pixel-exact lossless compositions of the GIF frames')

@@ -18,14 +18,18 @@ FRAME_W, FRAME_H = 352, 332
 # widely supported 8192px texture limit: 23 * 352 = 8096px.
 MAX_TEXTURE_WIDTH = 8192
 MAX_FRAMES = max(1, MAX_TEXTURE_WIDTH // FRAME_W)
-# Train trick: every carriage (segment) is one safe atlas of up to
-# MAX_FRAMES frames and the converter builds as many carriages as the GIF
-# needs, so no frame is ever dropped. MAX_SEGMENTS is only a sanity guard
-# (4096 carriages = ~94k frames), far beyond any real GIF.
+# Train trick: the GIF is split into EQUAL-LENGTH carriages (at most
+# MAX_FRAMES frames each) and the converter builds as many carriages as the
+# GIF needs, so no frame is ever dropped. Equal lengths keep every carriage
+# in phase with its flipbook forever: carriage i starts at i * L / fps, so
+# it is always on its own frame 0 exactly when the relay reveals it.
+# MAX_SEGMENTS is only a sanity guard (4096 carriages), far beyond any real GIF.
 MAX_SEGMENTS = 4096
 MAX_PACK_FRAMES = MAX_FRAMES * MAX_SEGMENTS
 DEFAULT_DELAY = 100
 MIN_FPS, MAX_FPS = 2, 120
+# Crossfade between carriages, capped so it can never eat into a window.
+MAX_FADE = 0.01
 
 class GifInfo:
     def __init__(self, path, frame_count, fps, width, height, resampled, original_count=None):
@@ -56,6 +60,17 @@ def resample_indices(total, target=MAX_PACK_FRAMES):
     step = (total - 1) / float(target - 1)
     return list(dict.fromkeys(int(round(i * step)) for i in range(target)))
 
+def split_carriages(total):
+    """Split total frames into n equal carriages of L frames each.
+
+    n is the smallest carriage count that fits the atlas width budget and
+    L = ceil(total / n), so the last carriage is padded in the ATLAS only
+    (never in timing) when the division is not exact.
+    """
+    n = max(1, min(MAX_SEGMENTS, -(-total // MAX_FRAMES)))
+    l_len = max(1, -(-total // n))
+    return n, l_len
+
 def fps_for_duration(delays, frame_count):
     total_ms = sum(d if d > 0 else DEFAULT_DELAY for d in delays)
     return max(MIN_FPS, min(MAX_FPS, int(round(frame_count * 1000.0 / max(total_ms, 1)))))
@@ -85,42 +100,63 @@ def sanitize_pack_name(stem):
     name = re.sub(r"[^A-Za-z0-9 _-]", "", stem)
     return re.sub(r"\s+", " ", name).strip()[:48] or "Animated Inventory"
 
-def patch_common(pack_dir, segments, fps):
+def patch_common(pack_dir, carriages, fps):
+    """Rewrite chouiui_common.json with a self-timed carriage relay.
+
+    Each carriage is a metronome anchored to the moment the inventory screen
+    opens (disable_anim_fast_forward): carriage i is revealed at
+    T_i = i * L / fps and hidden L / fps later, on every loop of
+    P = carriages * L / fps. Every carriage runs its OWN self-contained
+    chain (wait_first -> show -> wait_b -> hide -> wait_a -> show ...), the
+    exact looping pattern vanilla test_anims_screen.json uses, so nothing
+    fires out of order at load: carriage 0 starts visible, every other
+    carriage starts hidden and simply waits for its slot. Because every
+    chain repeats for exactly P and all carriages share ONE flip_book
+    animation, the frames always advance in the original GIF order and the
+    carriages never drift apart. A short fade hands one carriage over to the
+    next with no blank frame in between, at any frame rate.
+    """
     path = os.path.join(pack_dir, COMMON_REL)
     with open(path, encoding="utf-8") as f: data = json.load(f)
     for key in list(data):
-        if key.startswith("inventory_flipbook_") or key.startswith("segment_"):
+        if key.startswith("inventory_flipbook") or key.startswith("segment_"):
             del data[key]
     controls = data["java_bg_animated"]["controls"]
     lines = next(item for item in controls if "lines_image" in item)
     controls[:] = []
-    single = len(segments) == 1
-    for index, (frames, _) in enumerate(segments):
-        name = f"inventory_flipbook_{index:02d}"
+    n = len(carriages)
+    fps = max(fps, 1)
+    frame_count = carriages[0]  # equal-length carriages
+    window = frame_count / float(fps)
+    period = window * n
+    fade = min(MAX_FADE, window / 4.0)
+    data["inventory_flipbook"] = {
+        "anim_type": "flip_book", "initial_uv": [0, 0],
+        "frame_count": frame_count, "frame_step": FRAME_W, "fps": fps,
+    }
+    for index in range(n):
         anim = f"segment_{index:02d}"
-        data[name] = {"anim_type": "flip_book", "initial_uv": [0, 0], "frame_count": len(frames), "frame_step": FRAME_W, "fps": fps}
-        prev_name = f"segment_{(index - 1) % len(segments):02d}"
-        next_name = f"segment_{(index + 1) % len(segments):02d}"
-        duration = len(frames) / float(max(fps, 1))
-        if single:
-            # One carriage: keep the original v1.0 wait/hide/show loop.
-            data[f"{anim}_wait"] = {"anim_type": "wait", "duration": duration, "next": f"@chouiui.{anim}_hide"}
-            data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": 0.01, "next": f"@chouiui.{anim}_show"}
-            data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": 0.01, "next": f"@chouiui.{anim}_wait"}
-        else:
-            # Train handoff: the next carriage fades in OVER the current one
-            # (crossfade) before the current one fades out, so there is no
-            # blank flash between carriages at high frame rates.
-            data[f"{anim}_wait"] = {"anim_type": "wait", "duration": duration, "next": f"@chouiui.{next_name}_show"}
-            data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": 0.01, "next": f"@chouiui.{prev_name}_hide"}
-            data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": 0.01, "next": f"@chouiui.{next_name}_wait"}
-        controls.append({f"sheet_image_{index:02d}": {
-            "type": "image", "texture": f"textures/ui/{name}", "size": [176, 166], "offset": [0, 0],
-            "anchor_from": "top_left", "anchor_to": "top_left", "layer": 0,
-            "alpha": 1 if index == 0 else 0, "uv": f"@chouiui.{name}", "uv_size": [FRAME_W, FRAME_H],
-            "anims": [f"@chouiui.{anim}_wait"] if index == 0 else [f"@chouiui.{anim}_show"],
+        image = {
+            "type": "image", "texture": f"textures/ui/inventory_flipbook_{index:02d}", "size": [176, 166],
+            "offset": [0, 0], "anchor_from": "top_left", "anchor_to": "top_left",
+            "layer": 0, "alpha": 1 if index == 0 else 0,
+            "uv": "@chouiui.inventory_flipbook", "uv_size": [FRAME_W, FRAME_H],
             "disable_anim_fast_forward": True,
-        }})
+        }
+        if n > 1:
+            data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": fade, "next": f"@chouiui.{anim}_wait_b"}
+            data[f"{anim}_wait_b"] = {"anim_type": "wait", "duration": window - fade, "next": f"@chouiui.{anim}_hide"}
+            data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": fade, "next": f"@chouiui.{anim}_wait_a"}
+            data[f"{anim}_wait_a"] = {"anim_type": "wait", "duration": period - window - fade, "next": f"@chouiui.{anim}_show"}
+            # Carriage 0 is already visible (static alpha 1): its first pass
+            # goes straight to hide. The others wait for their slot.
+            data[f"{anim}_wait_first"] = {
+                "anim_type": "wait",
+                "duration": window if index == 0 else window * index,
+                "next": f"@chouiui.{anim}_hide" if index == 0 else f"@chouiui.{anim}_show",
+            }
+            image["anims"] = [f"@chouiui.{anim}_wait_first"]
+        controls.append({f"sheet_image_{index:02d}": image})
     controls.append(lines)
     with open(path, "w", encoding="utf-8") as f: json.dump(data, f, indent=2, ensure_ascii=False)
 
@@ -143,8 +179,19 @@ def convert(gif_path, out_path, progress=None, status=None):
     selected = [frames[i] for i in indices]
     fps = fps_for_duration(delays, len(selected))
     if status: status(f"Rendering {len(selected)} frames @ {fps} fps...")
-    grouped = [selected[i:i + MAX_FRAMES] for i in range(0, len(selected), MAX_FRAMES)]
-    strips = [build_strip(group, progress) for group in grouped]
+    _, l_len = split_carriages(len(selected))
+    grouped = [selected[i:i + l_len] for i in range(0, len(selected), l_len)]
+    strips = []
+    for group in grouped:
+        padded = group
+        if len(group) < l_len:
+            # Pad the atlas (never the timing) with copies of the last real
+            # frame so every carriage feeds the shared flipbook exactly
+            # frame_count frames. Pad columns only show while this carriage
+            # is already fading out under the next one, so the loop seam
+            # reads as a short hold on the GIF's final frame.
+            padded = group + [group[-1]] * (l_len - len(group))
+        strips.append(build_strip(padded, progress))
     tmp = tempfile.mkdtemp(prefix="choui_gif_")
     try:
         pack_dir = os.path.join(tmp, "pack")
@@ -152,7 +199,7 @@ def convert(gif_path, out_path, progress=None, status=None):
         for index, strip in enumerate(strips):
             strip.save(os.path.join(pack_dir, "textures", "ui", f"inventory_flipbook_{index:02d}.png"), optimize=True)
         selected[0].convert("RGBA").resize((256, 256), Image.LANCZOS).save(os.path.join(pack_dir, "pack_icon.png"), optimize=True)
-        patch_common(pack_dir, [(group, None) for group in grouped], fps)
+        patch_common(pack_dir, [l_len] * len(grouped), fps)
         patch_manifest(pack_dir, len(selected), fps, os.path.splitext(os.path.basename(gif_path))[0])
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -180,8 +227,8 @@ def preview_animation(gif_path):
     """Return every original GIF frame with its native delay.
 
     The desktop preview and the pack export both use every frame: the
-    converter builds as many atlas carriages as the GIF needs, so nothing
-    is ever sampled away.
+    converter builds as many equal-length atlas carriages as the GIF needs,
+    so nothing is ever sampled away.
     """
     frames, delays = read_frames(gif_path)
     selected = [compose_frame(frame, load_lines_overlay()).convert("RGB") for frame in frames]
