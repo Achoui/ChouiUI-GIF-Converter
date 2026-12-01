@@ -33,7 +33,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -41,9 +44,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 public class MainActivity extends Activity {
     static final int MAX_FLIPBOOK_FRAMES = 23;
-    // Train trick: every carriage holds up to MAX_FLIPBOOK_FRAMES frames and
-    // the converter builds as many carriages as the GIF needs, so no frame is
-    // ever dropped. MAX_FLIPBOOK_SEGMENTS is only a sanity guard (~94k frames).
+    // Train trick: the GIF is split into EQUAL-LENGTH carriages of at most
+    // MAX_FLIPBOOK_FRAMES frames and the converter builds as many carriages
+    // as the GIF needs, so no frame is ever dropped. Equal lengths keep every
+    // carriage in phase with its flipbook forever: carriage i starts at
+    // i * framesPerSegment / fps, so it is always on its own frame 0 exactly
+    // when the relay reveals it. MAX_FLIPBOOK_SEGMENTS is only a sanity guard.
     static final int MAX_FLIPBOOK_SEGMENTS = 4096;
 
     static final int REQ_PERM = 7;
@@ -235,15 +241,19 @@ public class MainActivity extends Activity {
 
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         int segmentCount = (count + MAX_FLIPBOOK_FRAMES - 1) / MAX_FLIPBOOK_FRAMES;
+        // Equal-length carriages: carriage i starts at i * framesPerSegment /
+        // fps, so it is always on its own frame 0 exactly when the relay
+        // reveals it, on every loop.
+        int framesPerSegment = (count + segmentCount - 1) / segmentCount;
         Map<String, Bitmap> sheets = new HashMap<>();
         for (int n = 0; n < count; n++) {
             int t = count == 1 ? 0 : (int) (dur * n / (float) (count - 1));
             m.setTime(t);
-            int segment = n / MAX_FLIPBOOK_FRAMES;
-            int local = n % MAX_FLIPBOOK_FRAMES;
+            int segment = n / framesPerSegment;
+            int local = n % framesPerSegment;
             Bitmap sheet = sheets.get("" + segment);
             if (sheet == null) {
-                sheet = Bitmap.createBitmap(w * Math.min(MAX_FLIPBOOK_FRAMES, count - segment * MAX_FLIPBOOK_FRAMES), h, Bitmap.Config.ARGB_8888);
+                sheet = Bitmap.createBitmap(w * framesPerSegment, h, Bitmap.Config.ARGB_8888);
                 sheets.put("" + segment, sheet);
             }
             Bitmap frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -275,7 +285,29 @@ public class MainActivity extends Activity {
         int[] segmentFrames = new int[segmentCount];
         for (int segment = 0; segment < segmentCount; segment++) {
             Bitmap sheet = sheets.get("" + segment);
-            segmentFrames[segment] = Math.min(MAX_FLIPBOOK_FRAMES, count - segment * MAX_FLIPBOOK_FRAMES);
+            int realFrames = Math.min(framesPerSegment, count - segment * framesPerSegment);
+            // Pad the atlas (never the timing) with copies of the last real
+            // frame so every carriage feeds the shared flipbook exactly
+            // framesPerSegment frames. Pad columns only show while this
+            // carriage is already fading out under the next one, so the loop
+            // seam reads as a short hold on the GIF's final frame.
+            if (realFrames < framesPerSegment) {
+                int t = count == 1 ? 0 : (int) (dur * (count - 1) / (float) (count - 1));
+                m.setTime(t);
+                Bitmap frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                Canvas frameCanvas = new Canvas(frame);
+                frameCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+                frameCanvas.save();
+                frameCanvas.scale((float) w / gifW, (float) h / gifH);
+                m.draw(frameCanvas, 0, 0, p);
+                frameCanvas.restore();
+                Canvas padCanvas = new Canvas(sheet);
+                for (int pad = realFrames; pad < framesPerSegment; pad++) {
+                    padCanvas.drawBitmap(frame, pad * w, 0, p);
+                }
+                frame.recycle();
+            }
+            segmentFrames[segment] = framesPerSegment;
             ByteArrayOutputStream sheetOut = new ByteArrayOutputStream();
             sheet.compress(Bitmap.CompressFormat.PNG, 100, sheetOut);
             files.put("textures/ui/inventory_flipbook_" + String.format("%02d", segment) + ".png", sheetOut.toByteArray());
@@ -307,53 +339,67 @@ public class MainActivity extends Activity {
 
     String patchSegmentedCommon(String raw, int[] segmentFrames, int fps) throws Exception {
         JSONObject root = new JSONObject(raw);
+        // Drop every animation and carriage left by previous conversions.
+        List<String> stale = new ArrayList<>();
+        Iterator<String> keys = root.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            if (k.startsWith("inventory_flipbook") || k.startsWith("segment_")) stale.add(k);
+        }
+        for (String k : stale) root.remove(k);
+
         JSONArray oldControls = root.getJSONObject("java_bg_animated").getJSONArray("controls");
         JSONObject lines = oldControls.getJSONObject(oldControls.length() - 1);
         JSONArray controls = new JSONArray();
-        for (int i = 0; i < segmentFrames.length; i++) {
+        int n = segmentFrames.length;
+        int framesPerSegment = segmentFrames[0];
+        double window = framesPerSegment / (double) Math.max(fps, 1);
+        double period = window * n;
+        double fade = Math.min(0.01, window / 4.0);
+        // One shared flip_book drives every carriage, so frames always
+        // advance in the original GIF order.
+        root.put("inventory_flipbook", new JSONObject()
+                .put("anim_type", "flip_book").put("initial_uv", new JSONArray().put(0).put(0))
+                .put("frame_count", framesPerSegment).put("frame_step", 352).put("fps", fps));
+        for (int i = 0; i < n; i++) {
             String name = String.format("%02d", i);
             String anim = "segment_" + name;
-            int next = (i + 1) % segmentFrames.length;
-            int prev = (i + segmentFrames.length - 1) % segmentFrames.length;
-            String nextName = String.format("%02d", next);
-            String prevName = String.format("%02d", prev);
-            root.put("inventory_flipbook_" + name, new JSONObject()
-                    .put("anim_type", "flip_book").put("initial_uv", new JSONArray().put(0).put(0))
-                    .put("frame_count", segmentFrames[i]).put("frame_step", 352).put("fps", fps));
-            double duration = segmentFrames[i] / (double) Math.max(fps, 1);
-            if (segmentFrames.length == 1) {
-                // One carriage: keep the original v1.0 wait/hide/show loop.
-                root.put(anim + "_wait", new JSONObject().put("anim_type", "wait")
-                        .put("duration", duration)
-                        .put("next", "@chouiui." + anim + "_hide"));
-                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 1).put("to", 0).put("duration", 0.01)
-                        .put("next", "@chouiui." + anim + "_show"));
-                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 0).put("to", 1).put("duration", 0.01)
-                        .put("next", "@chouiui." + anim + "_wait"));
-            } else {
-                // Train handoff: the next carriage fades in OVER the current
-                // one (crossfade) before the current one fades out, so there
-                // is no blank flash between carriages at high frame rates.
-                root.put(anim + "_wait", new JSONObject().put("anim_type", "wait")
-                        .put("duration", duration)
-                        .put("next", "@chouiui.segment_" + nextName + "_show"));
-                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 0).put("to", 1).put("duration", 0.01)
-                        .put("next", "@chouiui.segment_" + prevName + "_hide"));
-                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 1).put("to", 0).put("duration", 0.01)
-                        .put("next", "@chouiui.segment_" + nextName + "_wait"));
-            }
             JSONObject image = new JSONObject().put("type", "image")
                     .put("texture", "textures/ui/inventory_flipbook_" + name)
                     .put("size", new JSONArray().put(176).put(166)).put("offset", new JSONArray().put(0).put(0))
                     .put("anchor_from", "top_left").put("anchor_to", "top_left").put("layer", 0)
-                    .put("alpha", i == 0 ? 1 : 0).put("uv", "@chouiui.inventory_flipbook_" + name)
+                    .put("alpha", i == 0 ? 1 : 0)
+                    .put("uv", "@chouiui.inventory_flipbook")
                     .put("uv_size", new JSONArray().put(352).put(332))
-                    .put("anims", new JSONArray().put("@chouiui." + anim + (i == 0 ? "_wait" : "_show")))
                     .put("disable_anim_fast_forward", true);
+            if (n > 1) {
+                // Self-timed carriage relay: every carriage runs its OWN
+                // self-contained chain (wait_first -> show -> wait_b -> hide
+                // -> wait_a -> show ...), the exact looping pattern vanilla
+                // test_anims_screen.json uses, so nothing fires out of order
+                // at load. Carriage 0 starts visible; the others start hidden
+                // and wait for their slot at i * window. Every chain repeats
+                // for exactly the same period, so the carriages never drift
+                // apart, and the short fade hands one carriage over to the
+                // next with no blank frame in between.
+                double start = window * i;
+                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 0).put("to", 1).put("duration", fade)
+                        .put("next", "@chouiui." + anim + "_wait_b"));
+                root.put(anim + "_wait_b", new JSONObject().put("anim_type", "wait")
+                        .put("duration", window - fade)
+                        .put("next", "@chouiui." + anim + "_hide"));
+                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 1).put("to", 0).put("duration", fade)
+                        .put("next", "@chouiui." + anim + "_wait_a"));
+                root.put(anim + "_wait_a", new JSONObject().put("anim_type", "wait")
+                        .put("duration", period - window - fade)
+                        .put("next", "@chouiui." + anim + "_show"));
+                root.put(anim + "_wait_first", new JSONObject().put("anim_type", "wait")
+                        .put("duration", i == 0 ? window : start)
+                        .put("next", "@chouiui." + anim + (i == 0 ? "_hide" : "_show")));
+                image.put("anims", new JSONArray().put("@chouiui." + anim + "_wait_first"));
+            }
             controls.put(new JSONObject().put("sheet_image_" + name, image));
         }
         controls.put(lines);
@@ -472,7 +518,7 @@ public class MainActivity extends Activity {
                     ByteArrayOutputStream o = new ByteArrayOutputStream();
                     byte[] b = new byte[8192];
                     int n;
-                    while ((n = in.read(b)) > 0) o.write(b, 0, n);
+                    while ((n = in.read(b)) > 0) out.write(b, 0, n);
                     out.put(r, o.toByteArray());
                 }
             }
