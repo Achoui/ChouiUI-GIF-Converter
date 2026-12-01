@@ -18,7 +18,11 @@ FRAME_W, FRAME_H = 352, 332
 # widely supported 8192px texture limit: 23 * 352 = 8096px.
 MAX_TEXTURE_WIDTH = 8192
 MAX_FRAMES = max(1, MAX_TEXTURE_WIDTH // FRAME_W)
-MAX_SEGMENTS = 8
+# Train trick: every carriage (segment) is one safe atlas of up to
+# MAX_FRAMES frames and the converter builds as many carriages as the GIF
+# needs, so no frame is ever dropped. MAX_SEGMENTS is only a sanity guard
+# (4096 carriages = ~94k frames), far beyond any real GIF.
+MAX_SEGMENTS = 4096
 MAX_PACK_FRAMES = MAX_FRAMES * MAX_SEGMENTS
 DEFAULT_DELAY = 100
 MIN_FPS, MAX_FPS = 2, 120
@@ -44,7 +48,8 @@ def read_frames(path):
     return frames, delays
 
 def resample_indices(total, target=MAX_PACK_FRAMES):
-    """Keep frames up to the safe multi-atlas budget, otherwise sample uniformly."""
+    """Safety net only: keep every frame unless it exceeds the huge
+    multi-atlas budget (4096 carriages), which no real GIF reaches."""
     total = max(0, total)
     if total <= target:
         return list(range(total))
@@ -89,16 +94,26 @@ def patch_common(pack_dir, segments, fps):
     controls = data["java_bg_animated"]["controls"]
     lines = next(item for item in controls if "lines_image" in item)
     controls[:] = []
-    segment_duration = sum(len(frames) for frames, _ in segments) / float(max(fps, 1))
+    single = len(segments) == 1
     for index, (frames, _) in enumerate(segments):
         name = f"inventory_flipbook_{index:02d}"
         anim = f"segment_{index:02d}"
         data[name] = {"anim_type": "flip_book", "initial_uv": [0, 0], "frame_count": len(frames), "frame_step": FRAME_W, "fps": fps}
-        next_index = (index + 1) % len(segments)
-        next_name = f"segment_{next_index:02d}"
-        data[f"{anim}_wait"] = {"anim_type": "wait", "duration": len(frames) / float(max(fps, 1)), "next": f"@chouiui.{anim}_hide"}
-        data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": 0.01, "next": f"@chouiui.{next_name}_show"}
-        data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": 0.01, "next": f"@chouiui.{anim}_wait"}
+        prev_name = f"segment_{(index - 1) % len(segments):02d}"
+        next_name = f"segment_{(index + 1) % len(segments):02d}"
+        duration = len(frames) / float(max(fps, 1))
+        if single:
+            # One carriage: keep the original v1.0 wait/hide/show loop.
+            data[f"{anim}_wait"] = {"anim_type": "wait", "duration": duration, "next": f"@chouiui.{anim}_hide"}
+            data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": 0.01, "next": f"@chouiui.{anim}_show"}
+            data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": 0.01, "next": f"@chouiui.{anim}_wait"}
+        else:
+            # Train handoff: the next carriage fades in OVER the current one
+            # (crossfade) before the current one fades out, so there is no
+            # blank flash between carriages at high frame rates.
+            data[f"{anim}_wait"] = {"anim_type": "wait", "duration": duration, "next": f"@chouiui.{next_name}_show"}
+            data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": 0.01, "next": f"@chouiui.{prev_name}_hide"}
+            data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": 0.01, "next": f"@chouiui.{next_name}_wait"}
         controls.append({f"sheet_image_{index:02d}": {
             "type": "image", "texture": f"textures/ui/{name}", "size": [176, 166], "offset": [0, 0],
             "anchor_from": "top_left", "anchor_to": "top_left", "layer": 0,
@@ -164,8 +179,9 @@ def preview_first_frame(gif_path):
 def preview_animation(gif_path):
     """Return every original GIF frame with its native delay.
 
-    The desktop preview uses every original GIF frame and its native delay.
-    Pack export applies the same safe atlas budget when the GIF is longer.
+    The desktop preview and the pack export both use every frame: the
+    converter builds as many atlas carriages as the GIF needs, so nothing
+    is ever sampled away.
     """
     frames, delays = read_frames(gif_path)
     selected = [compose_frame(frame, load_lines_overlay()).convert("RGB") for frame in frames]
