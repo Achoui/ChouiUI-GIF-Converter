@@ -41,7 +41,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 public class MainActivity extends Activity {
     static final int MAX_FLIPBOOK_FRAMES = 23;
-    static final int MAX_FLIPBOOK_SEGMENTS = 8;
+    // Train trick: every carriage holds up to MAX_FLIPBOOK_FRAMES frames and
+    // the converter builds as many carriages as the GIF needs, so no frame is
+    // ever dropped. MAX_FLIPBOOK_SEGMENTS is only a sanity guard (~94k frames).
+    static final int MAX_FLIPBOOK_SEGMENTS = 4096;
 
     static final int REQ_PERM = 7;
 
@@ -311,19 +314,38 @@ public class MainActivity extends Activity {
             String name = String.format("%02d", i);
             String anim = "segment_" + name;
             int next = (i + 1) % segmentFrames.length;
+            int prev = (i + segmentFrames.length - 1) % segmentFrames.length;
             String nextName = String.format("%02d", next);
+            String prevName = String.format("%02d", prev);
             root.put("inventory_flipbook_" + name, new JSONObject()
                     .put("anim_type", "flip_book").put("initial_uv", new JSONArray().put(0).put(0))
                     .put("frame_count", segmentFrames[i]).put("frame_step", 352).put("fps", fps));
-            root.put(anim + "_wait", new JSONObject().put("anim_type", "wait")
-                    .put("duration", segmentFrames[i] / (double) Math.max(fps, 1))
-                    .put("next", "@chouiui." + anim + "_hide"));
-            root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
-                    .put("from", 1).put("to", 0).put("duration", 0.01)
-                    .put("next", "@chouiui.segment_" + nextName + "_show"));
-            root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
-                    .put("from", 0).put("to", 1).put("duration", 0.01)
-                    .put("next", "@chouiui." + anim + "_wait"));
+            double duration = segmentFrames[i] / (double) Math.max(fps, 1);
+            if (segmentFrames.length == 1) {
+                // One carriage: keep the original v1.0 wait/hide/show loop.
+                root.put(anim + "_wait", new JSONObject().put("anim_type", "wait")
+                        .put("duration", duration)
+                        .put("next", "@chouiui." + anim + "_hide"));
+                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 1).put("to", 0).put("duration", 0.01)
+                        .put("next", "@chouiui." + anim + "_show"));
+                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 0).put("to", 1).put("duration", 0.01)
+                        .put("next", "@chouiui." + anim + "_wait"));
+            } else {
+                // Train handoff: the next carriage fades in OVER the current
+                // one (crossfade) before the current one fades out, so there
+                // is no blank flash between carriages at high frame rates.
+                root.put(anim + "_wait", new JSONObject().put("anim_type", "wait")
+                        .put("duration", duration)
+                        .put("next", "@chouiui.segment_" + nextName + "_show"));
+                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 0).put("to", 1).put("duration", 0.01)
+                        .put("next", "@chouiui.segment_" + prevName + "_hide"));
+                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 1).put("to", 0).put("duration", 0.01)
+                        .put("next", "@chouiui.segment_" + nextName + "_wait"));
+            }
             JSONObject image = new JSONObject().put("type", "image")
                     .put("texture", "textures/ui/inventory_flipbook_" + name)
                     .put("size", new JSONArray().put(176).put(166)).put("offset", new JSONArray().put(0).put(0))
