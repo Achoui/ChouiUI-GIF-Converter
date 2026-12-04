@@ -46,11 +46,21 @@ Select a GIF and press the main button. The preview animates at the same overall
 
 The Windows preview uses Qt's native `QMovie` decoder, so it displays every original GIF frame with the GIF's own timing. Drop a `.gif` file anywhere on the application window to load it immediately; the normal file picker remains available through **SELECT GIF**.
 
+## Real preview with AalyaCorriendo
+
+The following evidence uses the supplied `AalyaCorriendo.gif`. The PNG is captured from the running Windows application. The animated GIF is generated from the same frame compositor used by the Android conversion path, so it shows the real inventory overlay and the original GIF motion without claiming to be an emulator recording.
+
+![ChouiUI GIF Converter running on Windows with AalyaCorriendo.gif](docs/screenshots/windows-app-aalya.png)
+
+![Animated Android preview compositor using AalyaCorriendo.gif](docs/media/android-preview-aalya.gif)
+
+[Download the original AalyaCorriendo demo GIF](docs/media/AalyaCorriendo-original.gif)
+
 ## Clean overlay preview
 
-The following evidence uses a neutral dark demo GIF so the screenshot focuses on the inventory overlay rather than a character image. The PNG is captured from the running Windows application. The animated preview is generated from the same frame compositor used by the Android conversion path, so it shows the real overlay without claiming to be an emulator recording.
+This additional neutral preview keeps the README evidence for the new overlay shape separate from the character demo: it shows only the inventory frame and slot lines on a dark content layer.
 
-![ChouiUI GIF Converter running on Windows with the clean inventory overlay](docs/screenshots/windows-app-clean-overlay.png)
+![ChouiUI GIF Converter running with the clean inventory overlay](docs/screenshots/windows-app-clean-overlay.png)
 
 ![Animated preview compositor using the clean inventory overlay](docs/media/android-preview-clean-overlay.gif)
 
