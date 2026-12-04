@@ -48,89 +48,82 @@ def check_common(common, n, l_len, fps):
         assert image['anims'] == [f'@chouiui.{anim}_wait_first']
         window = l_len / float(fps)
         period = window * n
-        fade = min(converter.MAX_FADE, window / 4.0)
         wf = common[f'{anim}_wait_first']
         assert wf['anim_type'] == 'wait'
         if i == 0:
             assert abs(wf['duration'] - window) < 1e-9
-            assert wf['next'] == f'@chouiui.{anim}_hide'
+            assert wf['next'] == f'@chouiui.{anim}_hidden'
         else:
             assert abs(wf['duration'] - window * i) < 1e-9
-            assert wf['next'] == f'@chouiui.{anim}_show'
-        show = common[f'{anim}_show']
-        assert show['next'] == f'@chouiui.{anim}_wait_b'
-        assert abs(show['duration'] - fade) < 1e-9
-        assert show['from'] == 0 and show['to'] == 1
-        assert abs(common[f'{anim}_wait_b']['duration'] - (window - fade)) < 1e-9
-        assert common[f'{anim}_wait_b']['next'] == f'@chouiui.{anim}_hide'
-        hide = common[f'{anim}_hide']
-        assert hide['next'] == f'@chouiui.{anim}_wait_a'
-        assert hide['from'] == 1 and hide['to'] == 0
-        assert abs(common[f'{anim}_wait_a']['duration'] - (period - window - fade)) < 1e-9
-        assert common[f'{anim}_wait_a']['next'] == f'@chouiui.{anim}_show'
-        # Every wait is strictly positive: the relay can never stall.
-        for key in ('wait_first', 'wait_b', 'wait_a'):
+            assert wf['next'] == f'@chouiui.{anim}_visible'
+        visible = common[f'{anim}_visible']
+        assert visible['anim_type'] == 'alpha'
+        # Hard on: constant alpha 1 for the whole window, no interpolation.
+        assert visible['from'] == 1 and visible['to'] == 1
+        assert abs(visible['duration'] - window) < 1e-9
+        assert visible['next'] == f'@chouiui.{anim}_hidden'
+        hidden = common[f'{anim}_hidden']
+        assert hidden['anim_type'] == 'alpha'
+        # Hard off: constant alpha 0 for the rest of the period.
+        assert hidden['from'] == 0 and hidden['to'] == 0
+        assert abs(hidden['duration'] - (period - window)) < 1e-9
+        assert hidden['next'] == f'@chouiui.{anim}_visible'
+        # Every duration is strictly positive: the relay can never stall.
+        for key in ('wait_first', 'visible', 'hidden'):
             assert common[f'{anim}_{key}']['duration'] > 0
     return images
 
-def carriage_alpha(common, i, n, l_len, fps, t):
-    """Alpha of carriage i at time t, replaying its own chain exactly."""
+def carriage_alpha(i, n, l_len, fps, t):
+    """Alpha of carriage i at time t, replaying its own chain exactly.
+
+    The chain is wait_first -> (visible <-> hidden) with CONSTANT-value
+    alpha anims, so the value steps instantly. Before wait_first elapses
+    the element keeps its static alpha (carriage 0 visible, others hidden);
+    from i * window on, it alternates visible for window / hidden for
+    period - window on every loop of the period.
+    """
     if n == 1:
         return 1.0
     window = l_len / float(fps)
     period = window * n
-    fade = min(converter.MAX_FADE, window / 4.0)
     start = window * i
-    # Show/hide starts on every loop, derived from the chain durations.
-    if i == 0:
-        # First pass starts visible (static alpha 1, straight to hide);
-        # its first fade-in show only happens at the next loop boundary.
-        shows = [m * period for m in range(1, 64)]
-    else:
-        shows = [start + m * period for m in range(0, 64)]
-    hides = [window * i + window + m * period for m in range(0, 64)]
-    alpha = 1.0 if i == 0 else 0.0
-    events = [(s, 'show') for s in shows] + [(h, 'hide') for h in hides]
-    events.sort()
-    state = 1 if i == 0 else 0
-    for when, kind in events:
-        if when > t:
-            break
-        if kind == 'show':
-            state = 1
-        else:
-            state = 0
-        if kind == 'show' and t < when + fade:
-            return min(1.0, (t - when) / fade if fade > 0 else 1.0)
-        if kind == 'hide' and t < when + fade:
-            return max(0.0, 1.0 - (t - when) / fade if fade > 0 else 0.0)
-    return float(state)
+    if t < start:
+        return 1.0 if i == 0 else 0.0
+    phase = (t - start) % period
+    return 1.0 if phase < window else 0.0
 
 def simulate(common, n, l_len, fps, seconds, tick=1/240):
-    """Replay the metronome relay and assert the screen never blanks, never
-    double-shows two solid carriages, and always shows the right frames."""
+    """Replay the metronome relay at 240 Hz and assert:
+
+    - exactly ONE solid carriage at every instant (never blank, never two);
+    - NO partial alpha ever (the old crossfade showed 0 < alpha < 1 during
+      handoffs while the outgoing flipbook had already wrapped to its own
+      column 0 - the millisecond ghost flash at every rail change);
+    - the visible carriage and its local frame match the GIF timeline
+      exactly, including at the rail-change instants themselves.
+    """
     window = l_len / float(fps)
     period = window * n
-    fade = min(converter.MAX_FADE, window / 4.0)
     t = 0.0
     checked = 0
     while t < seconds:
-        alphas = [carriage_alpha(common, i, n, l_len, fps, t) for i in range(n)]
+        alphas = [carriage_alpha(i, n, l_len, fps, t) for i in range(n)]
+        assert all(a in (0.0, 1.0) for a in alphas), (t, alphas)
         solid = [i for i, a in enumerate(alphas) if a >= 0.99]
-        assert len(solid) <= 1, (t, alphas)          # never two solid carriages
-        assert max(alphas) >= 0.45, (t, alphas)      # never a blank flash
-        if solid:
-            i = solid[0]
+        assert len(solid) == 1, (t, alphas)          # never blank, never double
+        i = solid[0]
+        # Distance to the nearest rail-change instant (cyclic).
+        dist = min(abs(((t - window * k) % period + period / 2) % period - period / 2)
+                   for k in range(n))
+        # Off the exact boundary instants (float epsilon guard only),
+        # the visible carriage and its local frame must match the GIF
+        # timeline exactly; a hard handoff is correct even AT the seam.
+        if dist > 1e-9:
             pos = int(math.floor(t * fps)) % (n * l_len)
-            # Away from the seams the visible carriage and its local frame
-            # must match the GIF timeline exactly.
-            near_seam = min((t - window * k) % period for k in range(n + 1)) <= fade + tick
-            near_seam = near_seam or min((t - window * k) % period for k in range(n + 1)) >= period - fade - tick
-            if not near_seam:
-                assert i == pos // l_len, (t, i, pos)
-                local = int(math.floor((t * fps) % l_len))
-                assert local == pos % l_len, (t, local, pos)
-                checked += 1
+            assert i == pos // l_len, (t, i, pos)
+            local = int(math.floor((t * fps) % l_len))
+            assert local == pos % l_len, (t, local, pos)
+            checked += 1
         t += tick
     return checked
 
@@ -162,7 +155,7 @@ check_common(common, 2, 12, result24.fps)
 with Image.open(io.BytesIO(pack.read('textures/ui/inventory_flipbook_00.png'))) as im:
     assert im.size == (12 * converter.FRAME_W, converter.FRAME_H), im.size
 checked = simulate(common, 2, 12, result24.fps, seconds=6)
-print(f'PASS: 24 frames -> 2 equal carriages of 12, {checked} frame checks clean')
+print(f'PASS: 24 frames -> 2 equal carriages of 12, hard handoff, {checked} frame checks clean')
 
 # Case 3: 200 frames -> 9 carriages of 23 (last padded 16 + 7), nothing dropped.
 gif200 = make_gif('two-hundred.gif', 200)
@@ -187,7 +180,7 @@ with PILImage.open(io.BytesIO(pack.read(flipbooks[-1]))) as im:
     real_col = im.crop(((last_real - 1) * converter.FRAME_W, 0, last_real * converter.FRAME_W, converter.FRAME_H))
     assert list(pad_col.getdata()) == list(real_col.getdata()), 'pad frame differs from last real frame'
 checked = simulate(common, 9, 23, result200.fps, seconds=12)
-print(f'PASS: 200 frames kept in {len(flipbooks)} equal carriages, {checked} frame checks clean, pad hold lossless')
+print(f'PASS: 200 frames kept in {len(flipbooks)} equal carriages, hard handoff, {checked} frame checks clean, pad hold lossless')
 
 # Case 4: 47 frames -> 3 carriages of 16 (last 15 real + 1 pad).
 gif47 = make_gif('forty-seven.gif', 47)
@@ -199,7 +192,7 @@ flipbooks = sorted(k for k in pack.namelist() if k.startswith('textures/ui/inven
 assert len(flipbooks) == 3, flipbooks
 check_common(common, 3, 16, result47.fps)
 checked = simulate(common, 3, 16, result47.fps, seconds=10)
-print(f'PASS: 47 frames -> 3 carriages of 16, {checked} frame checks clean')
+print(f'PASS: 47 frames -> 3 carriages of 16, hard handoff, {checked} frame checks clean')
 
 # Case 5: 5 frames at high fps edge (e.g. fast GIF) still yields valid waits.
 gif5fast = make_gif('five-fast.gif', 5, duration=10)

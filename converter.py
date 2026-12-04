@@ -28,8 +28,6 @@ MAX_SEGMENTS = 4096
 MAX_PACK_FRAMES = MAX_FRAMES * MAX_SEGMENTS
 DEFAULT_DELAY = 100
 MIN_FPS, MAX_FPS = 2, 120
-# Crossfade between carriages, capped so it can never eat into a window.
-MAX_FADE = 0.01
 
 class GifInfo:
     def __init__(self, path, frame_count, fps, width, height, resampled, original_count=None):
@@ -107,14 +105,27 @@ def patch_common(pack_dir, carriages, fps):
     opens (disable_anim_fast_forward): carriage i is revealed at
     T_i = i * L / fps and hidden L / fps later, on every loop of
     P = carriages * L / fps. Every carriage runs its OWN self-contained
-    chain (wait_first -> show -> wait_b -> hide -> wait_a -> show ...), the
-    exact looping pattern vanilla test_anims_screen.json uses, so nothing
-    fires out of order at load: carriage 0 starts visible, every other
-    carriage starts hidden and simply waits for its slot. Because every
-    chain repeats for exactly P and all carriages share ONE flip_book
-    animation, the frames always advance in the original GIF order and the
-    carriages never drift apart. A short fade hands one carriage over to the
-    next with no blank frame in between, at any frame rate.
+    chain (wait_first -> visible -> hidden -> visible ...), the same
+    looping pattern vanilla test_anims_screen.json uses, so nothing fires
+    out of order at load: carriage 0 starts visible, every other carriage
+    starts hidden and simply waits for its slot. Because every chain
+    repeats for exactly P and all carriages share ONE flip_book
+    animation, the frames always advance in the original GIF order and
+    the carriages never drift apart.
+
+    The handoff between two carriages is an INSTANT alpha step
+    (from == to), never a crossfade. All carriages share one flip_book
+    whose frame index is floor(t * fps) mod L, which wraps back to its
+    column 0 exactly at every rail change T_i = i * L / fps; during any
+    overlap a carriage that is past its own window therefore displays a
+    frame from a whole segment earlier, so even a 10 ms crossfade paints
+    that wrong ghost frame over the correct incoming one (and the two
+    partial alphas let the background bleed through). A zero-duration
+    handoff has no such window: up to T_i the outgoing carriage still
+    shows the last real column of its own segment, from T_i the incoming
+    carriage shows its column 0, and both alphas step within the same
+    render sample. No ghost, no alpha dip, no blank frame, at any frame
+    rate.
     """
     path = os.path.join(pack_dir, COMMON_REL)
     with open(path, encoding="utf-8") as f: data = json.load(f)
@@ -129,7 +140,6 @@ def patch_common(pack_dir, carriages, fps):
     frame_count = carriages[0]  # equal-length carriages
     window = frame_count / float(fps)
     period = window * n
-    fade = min(MAX_FADE, window / 4.0)
     data["inventory_flipbook"] = {
         "anim_type": "flip_book", "initial_uv": [0, 0],
         "frame_count": frame_count, "frame_step": FRAME_W, "fps": fps,
@@ -144,16 +154,17 @@ def patch_common(pack_dir, carriages, fps):
             "disable_anim_fast_forward": True,
         }
         if n > 1:
-            data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": fade, "next": f"@chouiui.{anim}_wait_b"}
-            data[f"{anim}_wait_b"] = {"anim_type": "wait", "duration": window - fade, "next": f"@chouiui.{anim}_hide"}
-            data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": fade, "next": f"@chouiui.{anim}_wait_a"}
-            data[f"{anim}_wait_a"] = {"anim_type": "wait", "duration": period - window - fade, "next": f"@chouiui.{anim}_show"}
+            # Hard on/off: constant-value alpha anims step instantly at the
+            # chain boundary, so no render sample ever sees a partial alpha
+            # (see the function docstring for why any fade flashes).
+            data[f"{anim}_visible"] = {"anim_type": "alpha", "from": 1, "to": 1, "duration": window, "next": f"@chouiui.{anim}_hidden"}
+            data[f"{anim}_hidden"] = {"anim_type": "alpha", "from": 0, "to": 0, "duration": period - window, "next": f"@chouiui.{anim}_visible"}
             # Carriage 0 is already visible (static alpha 1): its first pass
-            # goes straight to hide. The others wait for their slot.
+            # goes straight to hidden. The others wait for their slot.
             data[f"{anim}_wait_first"] = {
                 "anim_type": "wait",
                 "duration": window if index == 0 else window * index,
-                "next": f"@chouiui.{anim}_hide" if index == 0 else f"@chouiui.{anim}_show",
+                "next": f"@chouiui.{anim}_hidden" if index == 0 else f"@chouiui.{anim}_visible",
             }
             image["anims"] = [f"@chouiui.{anim}_wait_first"]
         controls.append({f"sheet_image_{index:02d}": image})
@@ -187,9 +198,9 @@ def convert(gif_path, out_path, progress=None, status=None):
         if len(group) < l_len:
             # Pad the atlas (never the timing) with copies of the last real
             # frame so every carriage feeds the shared flipbook exactly
-            # frame_count frames. Pad columns only show while this carriage
-            # is already fading out under the next one, so the loop seam
-            # reads as a short hold on the GIF's final frame.
+            # frame_count frames. Pad columns only show at the tail of the
+            # last carriage's window, so the loop seam reads as a short
+            # hold on the GIF's final frame.
             padded = group + [group[-1]] * (l_len - len(group))
         strips.append(build_strip(padded, progress))
     tmp = tempfile.mkdtemp(prefix="choui_gif_")
