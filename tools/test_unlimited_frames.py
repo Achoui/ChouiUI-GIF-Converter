@@ -52,33 +52,51 @@ def check_common(common, n, l_len, fps):
         assert wf['anim_type'] == 'wait'
         if i == 0:
             assert abs(wf['duration'] - window) < 1e-9
-            assert wf['next'] == f'@chouiui.{anim}_hidden'
+            assert wf['next'] == f'@chouiui.{anim}_hide'
         else:
             assert abs(wf['duration'] - window * i) < 1e-9
-            assert wf['next'] == f'@chouiui.{anim}_visible'
-        visible = common[f'{anim}_visible']
-        assert visible['anim_type'] == 'alpha'
-        # Hard on: constant alpha 1 for the whole window, no interpolation.
-        assert visible['from'] == 1 and visible['to'] == 1
-        assert abs(visible['duration'] - window) < 1e-9
-        assert visible['next'] == f'@chouiui.{anim}_hidden'
-        hidden = common[f'{anim}_hidden']
-        assert hidden['anim_type'] == 'alpha'
-        # Hard off: constant alpha 0 for the rest of the period.
-        assert hidden['from'] == 0 and hidden['to'] == 0
-        assert abs(hidden['duration'] - (period - window)) < 1e-9
-        assert hidden['next'] == f'@chouiui.{anim}_visible'
-        # Every duration is strictly positive: the relay can never stall.
-        for key in ('wait_first', 'visible', 'hidden'):
-            assert common[f'{anim}_{key}']['duration'] > 0
+            assert wf['next'] == f'@chouiui.{anim}_show'
+        # Vanilla-proven instant-step pattern (hud_screen.json
+        # anim_item_name_text_alpha_in/out/stay): REAL from->to alpha anims
+        # with duration 0 for the steps, wait anims for the holds. Constant
+        # anims (from == to) are never used by vanilla and stall the chain
+        # in-game: the GIF plays one window and then every carriage blanks.
+        show = common[f'{anim}_show']
+        assert show['anim_type'] == 'alpha'
+        assert show['from'] == 0 and show['to'] == 1
+        assert show['duration'] == 0
+        assert show['next'] == f'@chouiui.{anim}_hold'
+        hold = common[f'{anim}_hold']
+        assert hold['anim_type'] == 'wait'
+        assert abs(hold['duration'] - window) < 1e-9
+        assert hold['next'] == f'@chouiui.{anim}_hide'
+        hide = common[f'{anim}_hide']
+        assert hide['anim_type'] == 'alpha'
+        assert hide['from'] == 1 and hide['to'] == 0
+        assert hide['duration'] == 0
+        assert hide['next'] == f'@chouiui.{anim}_rest'
+        rest = common[f'{anim}_rest']
+        assert rest['anim_type'] == 'wait'
+        assert abs(rest['duration'] - (period - window)) < 1e-9
+        assert rest['next'] == f'@chouiui.{anim}_show'
+        # The loop sums back to exactly one period, and every hold is
+        # strictly positive: the relay can never stall or drift.
+        assert abs((hold['duration'] + rest['duration']) - period) < 1e-9
+        assert hold['duration'] > 0 and rest['duration'] > 0
+        # No constant-value anim anywhere: every alpha step is a REAL
+        # from->to transition.
+        for step in (show, hide):
+            assert step['from'] != step['to']
     return images
 
 def carriage_alpha(i, n, l_len, fps, t):
     """Alpha of carriage i at time t, replaying its own chain exactly.
 
-    The chain is wait_first -> (visible <-> hidden) with CONSTANT-value
-    alpha anims, so the value steps instantly. Before wait_first elapses
-    the element keeps its static alpha (carriage 0 visible, others hidden);
+    The chain is wait_first -> show -> hold -> hide -> rest -> show ...
+    where the alpha steps are 0-duration REAL transitions (vanilla
+    hud_screen.json pattern), so the value steps instantly at the chain
+    boundary and the holds are waits. Before wait_first elapses the
+    element keeps its static alpha (carriage 0 visible, others hidden);
     from i * window on, it alternates visible for window / hidden for
     period - window on every loop of the period.
     """
@@ -96,9 +114,12 @@ def simulate(common, n, l_len, fps, seconds, tick=1/240):
     """Replay the metronome relay at 240 Hz and assert:
 
     - exactly ONE solid carriage at every instant (never blank, never two);
-    - NO partial alpha ever (the old crossfade showed 0 < alpha < 1 during
-      handoffs while the outgoing flipbook had already wrapped to its own
-      column 0 - the millisecond ghost flash at every rail change);
+    - NO partial alpha ever (any overlap paints the outgoing flipbook's
+      wrapped ghost frame over the incoming one - the millisecond ghost
+      flash at every rail change);
+    - every step anim is a REAL 0-duration from->to transition and every
+      hold is a wait (the vanilla hud_screen.json pattern) - constant
+      from==to anims stall the chain in-game;
     - the visible carriage and its local frame match the GIF timeline
       exactly, including at the rail-change instants themselves.
     """

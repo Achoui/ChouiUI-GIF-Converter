@@ -18,7 +18,13 @@ with zipfile.ZipFile(out) as pack:
     assert len(atlas) == 7, atlas
     common = json.loads(pack.read('ui/chouiui/chouiui_common.json'))
     assert common['inventory_flipbook']['frame_count'] == 22
-    assert common['segment_06_wait_first']['next'] == '@chouiui.segment_06_visible'
+    # Vanilla-proven instant-step chain: wait_first -> show (0-duration real
+    # alpha step) -> hold -> hide -> rest -> show ...
+    assert common['segment_06_wait_first']['next'] == '@chouiui.segment_06_show'
+    assert common['segment_06_show'] == {'anim_type': 'alpha', 'from': 0, 'to': 1, 'duration': 0, 'next': '@chouiui.segment_06_hold'}
+    assert common['segment_06_hide'] == {'anim_type': 'alpha', 'from': 1, 'to': 0, 'duration': 0, 'next': '@chouiui.segment_06_rest'}
+    assert common['segment_06_hold']['anim_type'] == 'wait'
+    assert common['segment_06_rest']['anim_type'] == 'wait'
     assert 'crafting_screen' not in pack.read('ui/inventory_screen.json').decode()
     assert 'crafting_screen_pocket' not in pack.read('ui/inventory_screen_pocket.json').decode()
 print(f'PASS: {info.original_count} GIF frames -> {len(atlas)} atlas carriages, {info.fps} fps average')

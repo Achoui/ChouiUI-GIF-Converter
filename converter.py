@@ -105,27 +105,34 @@ def patch_common(pack_dir, carriages, fps):
     opens (disable_anim_fast_forward): carriage i is revealed at
     T_i = i * L / fps and hidden L / fps later, on every loop of
     P = carriages * L / fps. Every carriage runs its OWN self-contained
-    chain (wait_first -> visible -> hidden -> visible ...), the same
-    looping pattern vanilla test_anims_screen.json uses, so nothing fires
-    out of order at load: carriage 0 starts visible, every other carriage
-    starts hidden and simply waits for its slot. Because every chain
-    repeats for exactly P and all carriages share ONE flip_book
+    chain (wait_first -> show -> hold -> hide -> rest -> show ...), the
+    same looping pattern vanilla test_anims_screen.json uses, so nothing
+    fires out of order at load: carriage 0 starts visible, every other
+    carriage starts hidden and simply waits for its slot. Because every
+    chain repeats for exactly P and all carriages share ONE flip_book
     animation, the frames always advance in the original GIF order and
     the carriages never drift apart.
 
-    The handoff between two carriages is an INSTANT alpha step
-    (from == to), never a crossfade. All carriages share one flip_book
-    whose frame index is floor(t * fps) mod L, which wraps back to its
-    column 0 exactly at every rail change T_i = i * L / fps; during any
-    overlap a carriage that is past its own window therefore displays a
-    frame from a whole segment earlier, so even a 10 ms crossfade paints
-    that wrong ghost frame over the correct incoming one (and the two
-    partial alphas let the background bleed through). A zero-duration
-    handoff has no such window: up to T_i the outgoing carriage still
-    shows the last real column of its own segment, from T_i the incoming
-    carriage shows its column 0, and both alphas step within the same
-    render sample. No ghost, no alpha dip, no blank frame, at any frame
-    rate.
+    The handoff between two carriages is an INSTANT alpha step, never a
+    crossfade, and it uses the only pattern vanilla itself ever uses for
+    instant steps (see hud_screen.json anim_item_name_text_alpha_in/out):
+    a REAL from->to alpha anim with duration 0. Holds are `wait` anims
+    (vanilla's ..._alpha_stay). Constant-value anims (from == to with a
+    long duration) are never used anywhere in vanilla and empirically
+    stall the chain: the GIF then plays a single window and every
+    carriage blanks until the screen is reopened.
+
+    All carriages share one flip_book whose frame index is
+    floor(t * fps) mod L, which wraps back to its column 0 exactly at
+    every rail change T_i = i * L / fps; during any overlap a carriage
+    that is past its own window therefore displays a frame from a whole
+    segment earlier, so even a 10 ms crossfade paints that wrong ghost
+    frame over the correct incoming one (and the two partial alphas let
+    the background bleed through). A zero-duration handoff has no such
+    window: up to T_i the outgoing carriage still shows the last real
+    column of its own segment, from T_i the incoming carriage shows its
+    column 0, and both 0-duration steps land within the same render
+    sample. No ghost, no alpha dip, no blank frame, at any frame rate.
     """
     path = os.path.join(pack_dir, COMMON_REL)
     with open(path, encoding="utf-8") as f: data = json.load(f)
@@ -154,17 +161,21 @@ def patch_common(pack_dir, carriages, fps):
             "disable_anim_fast_forward": True,
         }
         if n > 1:
-            # Hard on/off: constant-value alpha anims step instantly at the
-            # chain boundary, so no render sample ever sees a partial alpha
-            # (see the function docstring for why any fade flashes).
-            data[f"{anim}_visible"] = {"anim_type": "alpha", "from": 1, "to": 1, "duration": window, "next": f"@chouiui.{anim}_hidden"}
-            data[f"{anim}_hidden"] = {"anim_type": "alpha", "from": 0, "to": 0, "duration": period - window, "next": f"@chouiui.{anim}_visible"}
+            # Instant handoff, vanilla-proven pattern (hud_screen.json
+            # anim_item_name_text_alpha_in/out/stay): the step is a REAL
+            # from->to alpha anim with duration 0; the hold is a `wait`.
+            # Constant anims (from == to) stall the chain in-game: the GIF
+            # plays one window and then every carriage blanks.
+            data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": 0, "next": f"@chouiui.{anim}_hold"}
+            data[f"{anim}_hold"] = {"anim_type": "wait", "duration": window, "next": f"@chouiui.{anim}_hide"}
+            data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": 0, "next": f"@chouiui.{anim}_rest"}
+            data[f"{anim}_rest"] = {"anim_type": "wait", "duration": period - window, "next": f"@chouiui.{anim}_show"}
             # Carriage 0 is already visible (static alpha 1): its first pass
-            # goes straight to hidden. The others wait for their slot.
+            # goes straight to hide. The others wait for their slot.
             data[f"{anim}_wait_first"] = {
                 "anim_type": "wait",
                 "duration": window if index == 0 else window * index,
-                "next": f"@chouiui.{anim}_hidden" if index == 0 else f"@chouiui.{anim}_visible",
+                "next": f"@chouiui.{anim}_hide" if index == 0 else f"@chouiui.{anim}_show",
             }
             image["anims"] = [f"@chouiui.{anim}_wait_first"]
         controls.append({f"sheet_image_{index:02d}": image})
