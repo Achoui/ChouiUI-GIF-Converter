@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
             previewTime = 0;
             int frames = countGifFrames(raw);
             String sizeStr = firstPreview.getWidth() + "x" + firstPreview.getHeight();
-            info.setText(gifDisplayName + "  •  " + frames + " frames  •  " + sizeStr);
+            info.setText(gifDisplayName + "  \u2022  " + frames + " frames  \u2022  " + sizeStr);
             status.setText("Ready to convert");
             handler.removeCallbacksAndMessages(null);
             handler.post(previewTick);
@@ -373,33 +373,45 @@ public class MainActivity extends Activity {
                     .put("disable_anim_fast_forward", true);
             if (n > 1) {
                 // Self-timed carriage relay: every carriage runs its OWN
-                // self-contained chain (wait_first -> visible -> hidden ->
-                // visible ...), the same looping pattern vanilla
+                // self-contained chain (wait_first -> show -> hold -> hide
+                // -> rest -> show ...), the same looping pattern vanilla
                 // test_anims_screen.json uses, so nothing fires out of order
                 // at load. Carriage 0 starts visible; the others start hidden
                 // and wait for their slot at i * window. Every chain repeats
                 // for exactly the same period, so the carriages never drift
                 // apart.
-                // The handoff is an INSTANT alpha step (from == to), never a
-                // crossfade: all carriages share one flip_book whose frame
-                // index wraps back to its own column 0 exactly at every
-                // rail change, so a fading outgoing carriage would paint a
-                // frame from a whole segment earlier over the correct
+                // The handoff is an INSTANT alpha step using the only pattern
+                // vanilla itself ever uses for instant steps (hud_screen.json
+                // anim_item_name_text_alpha_in/out/stay): a REAL from->to
+                // alpha anim with duration 0, and `wait` anims for the holds.
+                // Constant anims (from == to) are never used by vanilla and
+                // stall the chain in-game: the GIF then plays a single window
+                // and every carriage blanks until the screen is reopened.
+                // Never a crossfade either: all carriages share one flip_book
+                // whose frame index wraps back to its own column 0 exactly at
+                // every rail change, so a fading outgoing carriage would paint
+                // a frame from a whole segment earlier over the correct
                 // incoming one (a ghost flash of a few milliseconds). With
                 // the instant step the outgoing carriage shows its last real
                 // column right up to the rail change and the incoming one
                 // takes over in the same render sample: no ghost, no alpha
                 // dip, no blank frame.
                 double start = window * i;
-                root.put(anim + "_visible", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 1).put("to", 1).put("duration", window)
-                        .put("next", "@chouiui." + anim + "_hidden"));
-                root.put(anim + "_hidden", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 0).put("to", 0).put("duration", period - window)
-                        .put("next", "@chouiui." + anim + "_visible"));
+                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 0).put("to", 1).put("duration", 0)
+                        .put("next", "@chouiui." + anim + "_hold"));
+                root.put(anim + "_hold", new JSONObject().put("anim_type", "wait")
+                        .put("duration", window)
+                        .put("next", "@chouiui." + anim + "_hide"));
+                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 1).put("to", 0).put("duration", 0)
+                        .put("next", "@chouiui." + anim + "_rest"));
+                root.put(anim + "_rest", new JSONObject().put("anim_type", "wait")
+                        .put("duration", period - window)
+                        .put("next", "@chouiui." + anim + "_show"));
                 root.put(anim + "_wait_first", new JSONObject().put("anim_type", "wait")
                         .put("duration", i == 0 ? window : start)
-                        .put("next", "@chouiui." + anim + (i == 0 ? "_hidden" : "_visible")));
+                        .put("next", "@chouiui." + anim + (i == 0 ? "_hide" : "_show")));
                 image.put("anims", new JSONArray().put("@chouiui." + anim + "_wait_first"));
             }
             controls.put(new JSONObject().put("sheet_image_" + name, image));
