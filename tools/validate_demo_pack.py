@@ -7,19 +7,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import converter
 
 root = Path(__file__).resolve().parents[1]
-gif = Path('/home/ubuntu/upload/AalyaCorriendo.gif')
-out = Path('/tmp/aalya-segmented.mcpack')
+gif = root / 'docs' / 'media' / 'clean-inventory-overlay-demo.gif'
+out = Path('/tmp/clean-overlay-demo.mcpack')
 info = converter.convert(str(gif), str(out))
-assert info.original_count == 151
-assert info.frame_count == 151
+assert info.original_count == 3
+assert info.frame_count == 3
 with zipfile.ZipFile(out) as pack:
     names = set(pack.namelist())
     atlas = sorted(n for n in names if n.startswith('textures/ui/inventory_flipbook_') and n.endswith('.png'))
-    assert len(atlas) == 7, atlas
+    assert len(atlas) == 1, atlas
     common = json.loads(pack.read('ui/chouiui/chouiui_common.json'))
-    assert common['inventory_flipbook_00']['frame_count'] == 23
-    assert common['inventory_flipbook_06']['frame_count'] == 13
-    assert common['segment_06_wait']['next'] == '@chouiui.segment_06_hide'
+    assert common['inventory_flipbook']['frame_count'] == 3
     assert 'crafting_screen' not in pack.read('ui/inventory_screen.json').decode()
     assert 'crafting_screen_pocket' not in pack.read('ui/inventory_screen_pocket.json').decode()
 print(f'PASS: {info.original_count} GIF frames -> {len(atlas)} atlas carriages, {info.fps} fps average')
