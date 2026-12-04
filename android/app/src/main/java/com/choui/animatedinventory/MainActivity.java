@@ -288,9 +288,9 @@ public class MainActivity extends Activity {
             int realFrames = Math.min(framesPerSegment, count - segment * framesPerSegment);
             // Pad the atlas (never the timing) with copies of the last real
             // frame so every carriage feeds the shared flipbook exactly
-            // framesPerSegment frames. Pad columns only show while this
-            // carriage is already fading out under the next one, so the loop
-            // seam reads as a short hold on the GIF's final frame.
+            // framesPerSegment frames. Pad columns only show at the tail of
+            // the last carriage's window, so the loop seam reads as a short
+            // hold on the GIF's final frame.
             if (realFrames < framesPerSegment) {
                 int t = count == 1 ? 0 : (int) (dur * (count - 1) / (float) (count - 1));
                 m.setTime(t);
@@ -355,7 +355,6 @@ public class MainActivity extends Activity {
         int framesPerSegment = segmentFrames[0];
         double window = framesPerSegment / (double) Math.max(fps, 1);
         double period = window * n;
-        double fade = Math.min(0.01, window / 4.0);
         // One shared flip_book drives every carriage, so frames always
         // advance in the original GIF order.
         root.put("inventory_flipbook", new JSONObject()
@@ -374,30 +373,33 @@ public class MainActivity extends Activity {
                     .put("disable_anim_fast_forward", true);
             if (n > 1) {
                 // Self-timed carriage relay: every carriage runs its OWN
-                // self-contained chain (wait_first -> show -> wait_b -> hide
-                // -> wait_a -> show ...), the exact looping pattern vanilla
+                // self-contained chain (wait_first -> visible -> hidden ->
+                // visible ...), the same looping pattern vanilla
                 // test_anims_screen.json uses, so nothing fires out of order
                 // at load. Carriage 0 starts visible; the others start hidden
                 // and wait for their slot at i * window. Every chain repeats
                 // for exactly the same period, so the carriages never drift
-                // apart, and the short fade hands one carriage over to the
-                // next with no blank frame in between.
+                // apart.
+                // The handoff is an INSTANT alpha step (from == to), never a
+                // crossfade: all carriages share one flip_book whose frame
+                // index wraps back to its own column 0 exactly at every
+                // rail change, so a fading outgoing carriage would paint a
+                // frame from a whole segment earlier over the correct
+                // incoming one (a ghost flash of a few milliseconds). With
+                // the instant step the outgoing carriage shows its last real
+                // column right up to the rail change and the incoming one
+                // takes over in the same render sample: no ghost, no alpha
+                // dip, no blank frame.
                 double start = window * i;
-                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 0).put("to", 1).put("duration", fade)
-                        .put("next", "@chouiui." + anim + "_wait_b"));
-                root.put(anim + "_wait_b", new JSONObject().put("anim_type", "wait")
-                        .put("duration", window - fade)
-                        .put("next", "@chouiui." + anim + "_hide"));
-                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 1).put("to", 0).put("duration", fade)
-                        .put("next", "@chouiui." + anim + "_wait_a"));
-                root.put(anim + "_wait_a", new JSONObject().put("anim_type", "wait")
-                        .put("duration", period - window - fade)
-                        .put("next", "@chouiui." + anim + "_show"));
+                root.put(anim + "_visible", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 1).put("to", 1).put("duration", window)
+                        .put("next", "@chouiui." + anim + "_hidden"));
+                root.put(anim + "_hidden", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 0).put("to", 0).put("duration", period - window)
+                        .put("next", "@chouiui." + anim + "_visible"));
                 root.put(anim + "_wait_first", new JSONObject().put("anim_type", "wait")
                         .put("duration", i == 0 ? window : start)
-                        .put("next", "@chouiui." + anim + (i == 0 ? "_hide" : "_show")));
+                        .put("next", "@chouiui." + anim + (i == 0 ? "_hidden" : "_visible")));
                 image.put("anims", new JSONArray().put("@chouiui." + anim + "_wait_first"));
             }
             controls.put(new JSONObject().put("sheet_image_" + name, image));
@@ -518,7 +520,7 @@ public class MainActivity extends Activity {
                     ByteArrayOutputStream o = new ByteArrayOutputStream();
                     byte[] b = new byte[8192];
                     int n;
-                    while ((n = in.read(b)) > 0) out.write(b, 0, n);
+                    while ((n = in.read(b)) > 0) o.write(b, 0, n);
                     out.put(r, o.toByteArray());
                 }
             }
