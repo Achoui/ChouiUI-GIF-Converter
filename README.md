@@ -56,14 +56,4 @@ The following evidence uses the supplied `AalyaCorriendo.gif`. The PNG is captur
 
 [Download the original AalyaCorriendo demo GIF](docs/media/AalyaCorriendo-original.gif)
 
-## Clean overlay preview
-
-This additional neutral preview keeps the README evidence for the new overlay shape separate from the character demo: it shows only the inventory frame and slot lines on a dark content layer.
-
-![ChouiUI GIF Converter running with the clean inventory overlay](docs/screenshots/windows-app-clean-overlay.png)
-
-![Animated preview compositor using the clean inventory overlay](docs/media/android-preview-clean-overlay.gif)
-
-[Download the neutral overlay demo GIF](docs/media/clean-inventory-overlay-demo-original.gif)
-
 The original frame delays are retained when the desktop preview is played. Pack export uses the average timing required by Bedrock's integer `fps` flipbook format and preserves the complete loop duration across all atlas carriages.

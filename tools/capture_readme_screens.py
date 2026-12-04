@@ -12,7 +12,7 @@ OUT = ROOT / 'docs' / 'screenshots'
 MEDIA = ROOT / 'docs' / 'media'
 OUT.mkdir(parents=True, exist_ok=True)
 MEDIA.mkdir(parents=True, exist_ok=True)
-SOURCE = Path(os.environ.get('CHOUIUI_DEMO_GIF', str(MEDIA / 'clean-inventory-overlay-demo.gif')))
+SOURCE = Path(os.environ.get('CHOUIUI_DEMO_GIF', str(MEDIA / 'AalyaCorriendo-original.gif')))
 
 
 def capture_windows(app):
@@ -22,7 +22,7 @@ def capture_windows(app):
     window.load_gif_path(str(SOURCE))
 
     def shot():
-        window.grab().save(str(OUT / 'windows-app-clean-overlay.png'))
+        window.grab().save(str(OUT / 'windows-app-aalya.png'))
         window.close()
         make_android_preview_gif(app)
 
@@ -37,14 +37,16 @@ def make_android_preview_gif(app):
         image = frame.convert('RGB').resize((176, 166), Image.Resampling.LANCZOS)
         pil_frames.append(image)
     pil_frames[0].save(
-        MEDIA / 'android-preview-clean-overlay.gif',
+        MEDIA / 'android-preview-aalya.gif',
         save_all=True,
         append_images=pil_frames[1:],
         duration=delays,
         loop=0,
         optimize=False,
     )
-    shutil.copy2(SOURCE, MEDIA / 'clean-inventory-overlay-demo-original.gif')
+    destination = MEDIA / 'AalyaCorriendo-original.gif'
+    if SOURCE.resolve() != destination.resolve():
+        shutil.copy2(SOURCE, destination)
     app.quit()
 
 
@@ -54,6 +56,6 @@ if __name__ == '__main__':
     app = QApplication(sys.argv)
     capture_windows(app)
     app.exec()
-    print(OUT / 'windows-app-clean-overlay.png')
-    print(MEDIA / 'android-preview-clean-overlay.gif')
-    print(MEDIA / 'clean-inventory-overlay-demo-original.gif')
+    print(OUT / 'windows-app-aalya.png')
+    print(MEDIA / 'android-preview-aalya.gif')
+    print(MEDIA / 'AalyaCorriendo-original.gif')
