@@ -52,35 +52,40 @@ def check_common(common, n, l_len, fps):
         assert wf['anim_type'] == 'wait'
         if i == 0:
             assert abs(wf['duration'] - window) < 1e-9
-            assert wf['next'] == f'@chouiui.{anim}_hidden'
+            assert wf['next'] == f'@chouiui.{anim}_hide'
         else:
             assert abs(wf['duration'] - window * i) < 1e-9
-            assert wf['next'] == f'@chouiui.{anim}_visible'
-        visible = common[f'{anim}_visible']
-        assert visible['anim_type'] == 'alpha'
-        # Hard on: constant alpha 1 for the whole window, no interpolation.
-        assert visible['from'] == 1 and visible['to'] == 1
-        assert abs(visible['duration'] - window) < 1e-9
-        assert visible['next'] == f'@chouiui.{anim}_hidden'
-        hidden = common[f'{anim}_hidden']
-        assert hidden['anim_type'] == 'alpha'
-        # Hard off: constant alpha 0 for the rest of the period.
-        assert hidden['from'] == 0 and hidden['to'] == 0
-        assert abs(hidden['duration'] - (period - window)) < 1e-9
-        assert hidden['next'] == f'@chouiui.{anim}_visible'
-        # Every duration is strictly positive: the relay can never stall.
-        for key in ('wait_first', 'visible', 'hidden'):
-            assert common[f'{anim}_{key}']['duration'] > 0
+            assert wf['next'] == f'@chouiui.{anim}_show'
+        # Vanilla instant-step pattern (hud_screen.json
+        # anim_item_name_text_alpha_in/out/stay): REAL from->to alpha with
+        # duration 0; holds are `wait`. Constant-value anims (from == to)
+        # are never used by vanilla and stall the chain in-game: the GIF
+        # plays one window and every carriage blanks.
+        show = common[f'{anim}_show']
+        assert show == {'anim_type': 'alpha', 'from': 0, 'to': 1,
+                        'duration': 0, 'next': f'@chouiui.{anim}_hold'}
+        hold = common[f'{anim}_hold']
+        assert hold == {'anim_type': 'wait', 'duration': window,
+                        'next': f'@chouiui.{anim}_hide'}
+        hide = common[f'{anim}_hide']
+        assert hide == {'anim_type': 'alpha', 'from': 1, 'to': 0,
+                        'duration': 0, 'next': f'@chouiui.{anim}_rest'}
+        rest = common[f'{anim}_rest']
+        assert rest == {'anim_type': 'wait', 'duration': period - window,
+                        'next': f'@chouiui.{anim}_show'}
+        # Every hold is strictly positive: the relay can never race.
+        assert hold['duration'] > 0 and rest['duration'] > 0
     return images
 
 def carriage_alpha(i, n, l_len, fps, t):
     """Alpha of carriage i at time t, replaying its own chain exactly.
 
-    The chain is wait_first -> (visible <-> hidden) with CONSTANT-value
-    alpha anims, so the value steps instantly. Before wait_first elapses
-    the element keeps its static alpha (carriage 0 visible, others hidden);
-    from i * window on, it alternates visible for window / hidden for
-    period - window on every loop of the period.
+    The chain is wait_first -> show -> hold -> hide -> rest -> show ...,
+    where show/hide are duration-0 REAL alpha steps (vanilla instant-step
+    pattern), so the value steps instantly at the chain boundary. Before
+    wait_first elapses the element keeps its static alpha (carriage 0
+    visible, others hidden); from i * window on, it alternates visible for
+    window / hidden for period - window on every loop of the period.
     """
     if n == 1:
         return 1.0
