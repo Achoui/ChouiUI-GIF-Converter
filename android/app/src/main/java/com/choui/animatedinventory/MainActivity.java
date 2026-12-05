@@ -184,12 +184,7 @@ public class MainActivity extends Activity {
             Canvas gifCanvas = new Canvas(gifLayer);
             gifCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
             previewMovie.setTime(previewTime);
-            int movieW = Math.max(1, previewMovie.width());
-            int movieH = Math.max(1, previewMovie.height());
-            gifCanvas.save();
-            gifCanvas.scale((float) w / movieW, (float) h / movieH);
-            previewMovie.draw(gifCanvas, 0, 0, p);
-            gifCanvas.restore();
+            drawGifFitted(previewMovie, gifCanvas, p, w, h);
             c.drawBitmap(gifLayer, 0, 0, p);
             if (inventoryLines != null) c.drawBitmap(inventoryLines, null, new Rect(0,0,w,h), p);
             preview.setImageBitmap(frame);
@@ -227,6 +222,21 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** Aspect-true fit: scale the GIF frame so it fills the canvas as much
+     *  as possible without stretching, squashing or cropping pixels, then
+     *  center it. Movie bounds are restored afterwards. */
+    void drawGifFitted(Movie m, Canvas canvas, Paint p, int w, int h) {
+        int gifW = Math.max(1, m.width());
+        int gifH = Math.max(1, m.height());
+        float s = Math.min((float) w / gifW, (float) h / gifH);
+        int dw = Math.max(1, Math.round(gifW * s));
+        int dh = Math.max(1, Math.round(gifH * s));
+        int dx = (w - dw) / 2, dy = (h - dh) / 2;
+        m.setBounds(dx, dy, dw, dh);
+        m.draw(canvas, p);
+        m.setBounds(0, 0, gifW, gifH);
+    }
+
     File makePack() throws Exception {
         byte[] raw = readAll(gifFile);
         android.graphics.Movie m = android.graphics.Movie.decodeByteArray(raw, 0, raw.length);
@@ -259,10 +269,7 @@ public class MainActivity extends Activity {
             Bitmap frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas frameCanvas = new Canvas(frame);
             frameCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-            frameCanvas.save();
-            frameCanvas.scale((float) w / gifW, (float) h / gifH);
-            m.draw(frameCanvas, 0, 0, p);
-            frameCanvas.restore();
+            drawGifFitted(m, frameCanvas, p, w, h);
             new Canvas(sheet).drawBitmap(frame, local * w, 0, p);
             frame.recycle();
             final int dn = n + 1;
@@ -275,8 +282,8 @@ public class MainActivity extends Activity {
         m.setTime(0);
         Bitmap packIcon = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
         Canvas ic = new Canvas(packIcon);
-        ic.scale(256f / gifW, 256f / gifH);
-        m.draw(ic, 0, 0, p);
+        ic.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+        drawGifFitted(m, ic, p, 256, 256);
         ByteArrayOutputStream iconOut = new ByteArrayOutputStream();
         packIcon.compress(Bitmap.CompressFormat.PNG, 100, iconOut);
 
@@ -297,10 +304,7 @@ public class MainActivity extends Activity {
                 Bitmap frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
                 Canvas frameCanvas = new Canvas(frame);
                 frameCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-                frameCanvas.save();
-                frameCanvas.scale((float) w / gifW, (float) h / gifH);
-                m.draw(frameCanvas, 0, 0, p);
-                frameCanvas.restore();
+                drawGifFitted(m, frameCanvas, p, w, h);
                 Canvas padCanvas = new Canvas(sheet);
                 for (int pad = realFrames; pad < framesPerSegment; pad++) {
                     padCanvas.drawBitmap(frame, pad * w, 0, p);
@@ -373,33 +377,43 @@ public class MainActivity extends Activity {
                     .put("disable_anim_fast_forward", true);
             if (n > 1) {
                 // Self-timed carriage relay: every carriage runs its OWN
-                // self-contained chain (wait_first -> visible -> hidden ->
-                // visible ...), the same looping pattern vanilla
+                // self-contained chain (wait_first -> show -> hold -> hide ->
+                // rest -> show ...), the same looping pattern vanilla
                 // test_anims_screen.json uses, so nothing fires out of order
                 // at load. Carriage 0 starts visible; the others start hidden
                 // and wait for their slot at i * window. Every chain repeats
                 // for exactly the same period, so the carriages never drift
                 // apart.
-                // The handoff is an INSTANT alpha step (from == to), never a
-                // crossfade: all carriages share one flip_book whose frame
-                // index wraps back to its own column 0 exactly at every
-                // rail change, so a fading outgoing carriage would paint a
-                // frame from a whole segment earlier over the correct
-                // incoming one (a ghost flash of a few milliseconds). With
-                // the instant step the outgoing carriage shows its last real
-                // column right up to the rail change and the incoming one
-                // takes over in the same render sample: no ghost, no alpha
-                // dip, no blank frame.
+                //
+                // The handoff is an INSTANT alpha step, never a crossfade:
+                // all carriages share one flip_book whose frame index wraps
+                // back to its own column 0 exactly at every rail change, so
+                // a fading outgoing carriage would paint a frame from a whole
+                // segment earlier over the correct incoming one (a ghost
+                // flash of a few milliseconds).
+                //
+                // The instant step itself uses the only pattern vanilla ever
+                // uses for instant steps (hud_screen.json
+                // anim_item_name_text_alpha_in/out/stay): a REAL from->to
+                // alpha anim with duration 0; the holds are `wait` anims.
+                // Constant-value anims (from == to) are never used anywhere
+                // in vanilla and stall the chain in-game: the GIF plays one
+                // window, the carriages flicker, and the inventory goes blank
+                // until the screen is reopened.
                 double start = window * i;
-                root.put(anim + "_visible", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 1).put("to", 1).put("duration", window)
-                        .put("next", "@chouiui." + anim + "_hidden"));
-                root.put(anim + "_hidden", new JSONObject().put("anim_type", "alpha")
-                        .put("from", 0).put("to", 0).put("duration", period - window)
-                        .put("next", "@chouiui." + anim + "_visible"));
+                root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 0).put("to", 1).put("duration", 0)
+                        .put("next", "@chouiui." + anim + "_hold"));
+                root.put(anim + "_hold", new JSONObject().put("anim_type", "wait")
+                        .put("duration", window).put("next", "@chouiui." + anim + "_hide"));
+                root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
+                        .put("from", 1).put("to", 0).put("duration", 0)
+                        .put("next", "@chouiui." + anim + "_rest"));
+                root.put(anim + "_rest", new JSONObject().put("anim_type", "wait")
+                        .put("duration", period - window).put("next", "@chouiui." + anim + "_show"));
                 root.put(anim + "_wait_first", new JSONObject().put("anim_type", "wait")
                         .put("duration", i == 0 ? window : start)
-                        .put("next", "@chouiui." + anim + (i == 0 ? "_hidden" : "_visible")));
+                        .put("next", "@chouiui." + anim + (i == 0 ? "_hide" : "_show")));
                 image.put("anims", new JSONArray().put("@chouiui." + anim + "_wait_first"));
             }
             controls.put(new JSONObject().put("sheet_image_" + name, image));
