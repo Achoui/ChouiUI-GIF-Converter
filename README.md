@@ -60,15 +60,15 @@ La aplicación Android usa la misma plantilla visual y genera paquetes `.mcpack`
 
 ## Ejemplos de GIF
 
-Estos ejemplos sirven para probar el conversor. Haz clic en cada imagen para abrir su fuente original.
+Estos ejemplos se muestran dentro del mismo marco del inventario que utiliza el conversor. Haz clic en cada imagen para abrir su fuente original.
 
 | Gojo | Alya | Jujutsu Kaisen |
 |---|---|---|
-| [![Gojo](docs/examples/gojo.webp)](https://media.tenor.com/qIZslqOWJFkAAAA1/gojo-gojo-satoru.webp) | [![Alya](docs/examples/alya.webp)](https://media.tenor.com/bU9zeQJYSNgAAAAm/alya.webp) | [![Jujutsu Kaisen](docs/examples/jujutsu-kaisen.gif)](https://media.tenor.com/SS4Imajfec8AAAAM/jujutsu-kaisen-jjk.gif) |
+| [![Gojo dentro del inventario](docs/examples/gojo-inventory.gif)](https://media.tenor.com/qIZslqOWJFkAAAA1/gojo-gojo-satoru.webp) | [![Alya dentro del inventario](docs/examples/alya-inventory.gif)](https://media.tenor.com/bU9zeQJYSNgAAAAm/alya.webp) | [![Jujutsu Kaisen dentro del inventario](docs/examples/jujutsu-kaisen-inventory.gif)](https://media.tenor.com/SS4Imajfec8AAAAM/jujutsu-kaisen-jjk.gif) |
 
 | Gato | Alya Tokidoki | Demo incluida |
 |---|---|---|
-| [![Gato cute](docs/examples/cat-cute.gif)](https://media.tenor.com/4uuN434wYAQAAAAM/cat-cute.gif) | [![Alya Tokidoki](docs/examples/alya-tokidoki.webp)](https://media.tenor.com/Tq4b45oTspcAAAA1/alya-tokidoki-bosotto-russiago-de-dereru-tonari-no-alya-san.webp) | [![AalyaCorriendo](docs/media/AalyaCorriendo-original.gif)](docs/media/AalyaCorriendo-original.gif) |
+| [![Gato cute dentro del inventario](docs/examples/cat-cute-inventory.gif)](https://media.tenor.com/4uuN434wYAQAAAAM/cat-cute.gif) | [![Alya Tokidoki dentro del inventario](docs/examples/alya-tokidoki-inventory.gif)](https://media.tenor.com/Tq4b45oTspcAAAA1/alya-tokidoki-bosotto-russiago-de-dereru-tonari-no-alya-san.webp) | [![AalyaCorriendo dentro del inventario](docs/media/android-preview-aalya.gif)](docs/media/AalyaCorriendo-original.gif) |
 
 Los GIFs de Tenor son referencias externas proporcionadas para probar el proyecto. Sus derechos pertenecen a sus respectivos autores y plataformas.
 
