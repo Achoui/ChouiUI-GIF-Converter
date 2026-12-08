@@ -2,7 +2,7 @@
   "namespace": "chouiui",
   "x_default": {
     "type": "image",
-    "texture": "textures/ui/chouiui_close_x",
+    "texture": "textures/ui/chouiui_close_clean",
     "size": [
       "100%",
       "100%"
@@ -10,7 +10,7 @@
   },
   "x_hover": {
     "type": "image",
-    "texture": "textures/ui/chouiui_close_x_hover",
+    "texture": "textures/ui/chouiui_close_clean_hover",
     "size": [
       "100%",
       "100%"
@@ -18,7 +18,7 @@
   },
   "x_pressed": {
     "type": "image",
-    "texture": "textures/ui/chouiui_close_x_pressed",
+    "texture": "textures/ui/chouiui_close_clean_pressed",
     "size": [
       "100%",
       "100%"
@@ -27,8 +27,8 @@
   "close_button@common.button": {
     "$pressed_button_name": "button.menu_exit",
     "size": [
-      12,
-      12
+      14,
+      14
     ],
     "layer": 30,
     "anchor_from": "top_right",

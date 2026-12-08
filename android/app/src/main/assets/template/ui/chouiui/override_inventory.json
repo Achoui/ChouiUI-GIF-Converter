@@ -4,42 +4,6 @@
     "type": "panel",
     "controls": [
       {
-        "chouiui_menu@chouiui.creative_inventory_menu": {
-          "bindings": [
-            {
-              "binding_type": "global",
-              "binding_name": "#is_creative_mode",
-              "binding_name_override": "#visible"
-            },
-            {
-              "binding_type": "view",
-              "source_control_name": "chouiui_menu",
-              "resolve_sibling_scope": true,
-              "source_property_name": "(not #toggle_state)",
-              "target_property_name": "#visible"
-            }
-          ]
-        }
-      },
-      {
-        "chouiui_menu_full@chouiui.creative_inventory_menu_full": {
-          "bindings": [
-            {
-              "binding_type": "global",
-              "binding_name": "#is_creative_mode",
-              "binding_name_override": "#visible"
-            },
-            {
-              "binding_type": "view",
-              "source_control_name": "chouiui_menu",
-              "resolve_sibling_scope": true,
-              "source_property_name": "#toggle_state",
-              "target_property_name": "#visible"
-            }
-          ]
-        }
-      },
-      {
         "gif_view": {
           "type": "panel",
           "controls": [
@@ -92,11 +56,9 @@
           ],
           "bindings": [
             {
-              "binding_type": "view",
-              "source_control_name": "chouiui_menu",
-              "resolve_sibling_scope": true,
-              "source_property_name": "(not #toggle_state)",
-              "target_property_name": "#visible"
+              "binding_type": "global",
+              "binding_name": "(not #is_creative_mode)",
+              "binding_name_override": "#visible"
             }
           ]
         }
@@ -105,11 +67,9 @@
         "full_view@crafting.recipe_inventory_screen_content": {
           "bindings": [
             {
-              "binding_type": "view",
-              "source_control_name": "chouiui_menu",
-              "resolve_sibling_scope": true,
-              "source_property_name": "#toggle_state",
-              "target_property_name": "#visible"
+              "binding_type": "global",
+              "binding_name": "#is_creative_mode",
+              "binding_name_override": "#visible"
             }
           ]
         }
