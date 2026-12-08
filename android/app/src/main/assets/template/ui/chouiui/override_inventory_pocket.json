@@ -4,34 +4,69 @@
     "type": "input_panel",
     "controls": [
       {
-        "vanilla_pocket_creative@crafting_pocket.recipe_inventory_screen_content_pocket": {
+        "chouiui_menu@chouiui.creative_inventory_menu": {
           "bindings": [
             {
               "binding_type": "global",
               "binding_name": "#is_creative_mode",
               "binding_name_override": "#visible"
-            }
-          ]
-        }
-      },
-      {
-        "java_survival@chouiui.java_inventory_panel": {
-          "bindings": [
+            },
             {
-              "binding_type": "global",
-              "binding_name": "(not #is_creative_mode)",
-              "binding_name_override": "#visible"
+              "binding_type": "view",
+              "source_control_name": "chouiui_menu",
+              "resolve_sibling_scope": true,
+              "source_property_name": "(not #toggle_state)",
+              "target_property_name": "#visible"
             }
           ]
         }
       },
       {
-        "creative_inventory_menu@chouiui.creative_inventory_menu": {
+        "chouiui_menu_full@chouiui.creative_inventory_menu_full": {
           "bindings": [
             {
               "binding_type": "global",
               "binding_name": "#is_creative_mode",
               "binding_name_override": "#visible"
+            },
+            {
+              "binding_type": "view",
+              "source_control_name": "chouiui_menu",
+              "resolve_sibling_scope": true,
+              "source_property_name": "#toggle_state",
+              "target_property_name": "#visible"
+            }
+          ]
+        }
+      },
+      {
+        "gif_view": {
+          "type": "panel",
+          "controls": [
+            {
+              "java_survival@chouiui.java_inventory_panel": {}
+            }
+          ],
+          "bindings": [
+            {
+              "binding_type": "view",
+              "source_control_name": "chouiui_menu",
+              "resolve_sibling_scope": true,
+              "source_property_name": "(not #toggle_state)",
+              "target_property_name": "#visible"
+            }
+          ]
+        }
+      },
+      {
+        "full_view@crafting_pocket.recipe_inventory_screen_content_pocket": {
+          "bindings": [
+            {
+              "binding_type": "view",
+              "source_control_name": "chouiui_menu",
+              "resolve_sibling_scope": true,
+              "source_property_name": "#toggle_state",
+              "target_property_name": "#visible"
             }
           ]
         }

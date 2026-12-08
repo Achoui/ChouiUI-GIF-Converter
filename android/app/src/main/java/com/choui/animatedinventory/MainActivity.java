@@ -222,19 +222,12 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** Aspect-true fit: scale the GIF frame so it fills the canvas as much
-     *  as possible without stretching, squashing or cropping pixels, then
-     *  center it. Movie bounds are restored afterwards. */
+    /** Fill the whole canvas with the GIF frame. */
     void drawGifFitted(Movie m, Canvas canvas, Paint p, int w, int h) {
-        int gifW = Math.max(1, m.width());
-        int gifH = Math.max(1, m.height());
-        float s = Math.min((float) w / gifW, (float) h / gifH);
-        int dw = Math.max(1, Math.round(gifW * s));
-        int dh = Math.max(1, Math.round(gifH * s));
-        int dx = (w - dw) / 2, dy = (h - dh) / 2;
-        m.setBounds(dx, dy, dw, dh);
-        m.draw(canvas, p);
-        m.setBounds(0, 0, gifW, gifH);
+        canvas.save();
+        canvas.scale((float) w / Math.max(1, m.width()), (float) h / Math.max(1, m.height()));
+        m.draw(canvas, 0, 0, p);
+        canvas.restore();
     }
 
     File makePack() throws Exception {
@@ -320,6 +313,14 @@ public class MainActivity extends Activity {
         String common = patchSegmentedCommon(new String(files.get("ui/chouiui/chouiui_common.json"), "UTF-8"), segmentFrames, fps);
         files.put("ui/chouiui/chouiui_common.json", common.getBytes("UTF-8"));
 
+        String[][] screens = {{"ui/chouiui/override_inventory.json", "chouiui_inventory_content"},
+                {"ui/chouiui/override_inventory_pocket.json", "chouiui_pocket_inventory_content"}};
+        for (String[] s : screens) {
+            JSONObject screen = new JSONObject(new String(files.get(s[0]), "UTF-8"));
+            screen.getJSONObject(s[1]).put("layer", segmentCount);
+            files.put(s[0], screen.toString(2).getBytes("UTF-8"));
+        }
+
         String name = sanitize(gifDisplayName.replaceFirst("(?i)\\.gif$", "")) + ".mcpack";
         File outDir = getExternalFilesDir(null);
         if (outDir == null) outDir = getCacheDir();
@@ -370,54 +371,35 @@ public class MainActivity extends Activity {
             JSONObject image = new JSONObject().put("type", "image")
                     .put("texture", "textures/ui/inventory_flipbook_" + name)
                     .put("size", new JSONArray().put(176).put(166)).put("offset", new JSONArray().put(0).put(0))
-                    .put("anchor_from", "top_left").put("anchor_to", "top_left").put("layer", 0)
+                    .put("anchor_from", "top_left").put("anchor_to", "top_left").put("layer", i)
                     .put("alpha", i == 0 ? 1 : 0)
                     .put("uv", "@chouiui.inventory_flipbook")
                     .put("uv_size", new JSONArray().put(352).put(332))
                     .put("disable_anim_fast_forward", true);
-            if (n > 1) {
-                // Self-timed carriage relay: every carriage runs its OWN
-                // self-contained chain (wait_first -> show -> hold -> hide ->
-                // rest -> show ...), the same looping pattern vanilla
-                // test_anims_screen.json uses, so nothing fires out of order
-                // at load. Carriage 0 starts visible; the others start hidden
-                // and wait for their slot at i * window. Every chain repeats
-                // for exactly the same period, so the carriages never drift
-                // apart.
-                //
-                // The handoff is an INSTANT alpha step, never a crossfade:
-                // all carriages share one flip_book whose frame index wraps
-                // back to its own column 0 exactly at every rail change, so
-                // a fading outgoing carriage would paint a frame from a whole
-                // segment earlier over the correct incoming one (a ghost
-                // flash of a few milliseconds).
-                //
-                // The instant step itself uses the only pattern vanilla ever
-                // uses for instant steps (hud_screen.json
-                // anim_item_name_text_alpha_in/out/stay): a REAL from->to
-                // alpha anim with duration 0; the holds are `wait` anims.
-                // Constant-value anims (from == to) are never used anywhere
-                // in vanilla and stall the chain in-game: the GIF plays one
-                // window, the carriages flicker, and the inventory goes blank
-                // until the screen is reopened.
+            if (i > 0) {
+                // Never hidden at a rail change: this carriage appears on
+                // top and stays until the loop restarts.
                 double start = window * i;
                 root.put(anim + "_show", new JSONObject().put("anim_type", "alpha")
                         .put("from", 0).put("to", 1).put("duration", 0)
                         .put("next", "@chouiui." + anim + "_hold"));
                 root.put(anim + "_hold", new JSONObject().put("anim_type", "wait")
-                        .put("duration", window).put("next", "@chouiui." + anim + "_hide"));
+                        .put("duration", period - start).put("next", "@chouiui." + anim + "_hide"));
                 root.put(anim + "_hide", new JSONObject().put("anim_type", "alpha")
                         .put("from", 1).put("to", 0).put("duration", 0)
                         .put("next", "@chouiui." + anim + "_rest"));
                 root.put(anim + "_rest", new JSONObject().put("anim_type", "wait")
-                        .put("duration", period - window).put("next", "@chouiui." + anim + "_show"));
+                        .put("duration", start).put("next", "@chouiui." + anim + "_show"));
                 root.put(anim + "_wait_first", new JSONObject().put("anim_type", "wait")
-                        .put("duration", i == 0 ? window : start)
-                        .put("next", "@chouiui." + anim + (i == 0 ? "_hide" : "_show")));
+                        .put("duration", start)
+                        .put("next", "@chouiui." + anim + "_show"));
                 image.put("anims", new JSONArray().put("@chouiui." + anim + "_wait_first"));
             }
             controls.put(new JSONObject().put("sheet_image_" + name, image));
         }
+        // One layer per carriage (mirror of converter.py).
+        root.getJSONObject("java_bg_animated").put("layer", 2 - n);
+        lines.getJSONObject("lines_image").put("layer", n + 1);
         controls.put(lines);
         root.getJSONObject("java_bg_animated").put("controls", controls);
         return root.toString(2);

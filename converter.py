@@ -82,16 +82,7 @@ def load_lines_overlay():
     return Image.open(os.path.join(TEMPLATE_DIR, LINES_REL)).convert("RGBA")
 
 def compose_frame(frame, lines):
-    # Aspect-true fit: scale the GIF frame to fill the inventory canvas as
-    # much as possible without stretching, squashing or cropping a single
-    # pixel, then center it. The GIF's own pixels are only ever uniformly
-    # scaled, never distorted.
-    scale = min(FRAME_W / frame.width, FRAME_H / frame.height)
-    new_w = max(1, int(round(frame.width * scale)))
-    new_h = max(1, int(round(frame.height * scale)))
-    base = Image.new("RGBA", (FRAME_W, FRAME_H), (0, 0, 0, 0))
-    base.alpha_composite(frame.resize((new_w, new_h), Image.LANCZOS).convert("RGBA"),
-                         ((FRAME_W - new_w) // 2, (FRAME_H - new_h) // 2))
+    base = frame.resize((FRAME_W, FRAME_H), Image.LANCZOS).convert("RGBA")
     base.alpha_composite(lines)
     return base
 
@@ -108,41 +99,9 @@ def sanitize_pack_name(stem):
     return re.sub(r"\s+", " ", name).strip()[:48] or "Animated Inventory"
 
 def patch_common(pack_dir, carriages, fps):
-    """Rewrite chouiui_common.json with a self-timed carriage relay.
-
-    Each carriage is a metronome anchored to the moment the inventory screen
-    opens (disable_anim_fast_forward): carriage i is revealed at
-    T_i = i * L / fps and hidden L / fps later, on every loop of
-    P = carriages * L / fps. Every carriage runs its OWN self-contained
-    chain (wait_first -> show -> hold -> hide -> rest -> show ...), the
-    same looping pattern vanilla test_anims_screen.json uses, so nothing fires
-    out of order at load: carriage 0 starts visible, every other carriage
-    starts hidden and simply waits for its slot. Because every chain
-    repeats for exactly P and all carriages share ONE flip_book
-    animation, the frames always advance in the original GIF order and
-    the carriages never drift apart.
-
-    The handoff between two carriages is an INSTANT alpha step, never a
-    crossfade, and it uses the only pattern vanilla itself ever uses for
-    instant steps (see hud_screen.json anim_item_name_text_alpha_in/out):
-    a REAL from->to alpha anim with duration 0. Holds are `wait` anims
-    (vanilla's ..._alpha_stay). Constant-value anims (from == to with a
-    long duration) are never used anywhere in vanilla and empirically
-    stall the chain on device: the GIF then plays a single window, the
-    carriages flicker, and the inventory goes blank until the screen is
-    reopened.
-
-    All carriages share one flip_book whose frame index is
-    floor(t * fps) mod L, which wraps back to its column 0 exactly at
-    every rail change T_i = i * L / fps; during any overlap a carriage
-    that is past its own window therefore displays a frame from a whole
-    segment earlier, so even a 10 ms crossfade paints that wrong ghost
-    frame over the correct incoming one (and the two partial alphas let
-    the background bleed through). A zero-duration handoff has no such
-    window: up to T_i the outgoing carriage still shows the last real
-    column of its own segment, from T_i the incoming carriage shows its
-    column 0, and both 0-duration steps land within the same render
-    sample. No ghost, no alpha dip, no blank frame, at any frame rate.
+    """Carriage relay. A carriage is never hidden at a rail change: the next
+    one appears on top of it. Carriage 0 is always visible, and at the end of
+    the loop carriages 1..n-1 hide together, so there is never a blank.
     """
     path = os.path.join(pack_dir, COMMON_REL)
     with open(path, encoding="utf-8") as f: data = json.load(f)
@@ -166,30 +125,30 @@ def patch_common(pack_dir, carriages, fps):
         image = {
             "type": "image", "texture": f"textures/ui/inventory_flipbook_{index:02d}", "size": [176, 166],
             "offset": [0, 0], "anchor_from": "top_left", "anchor_to": "top_left",
-            "layer": 0, "alpha": 1 if index == 0 else 0,
+            "layer": index, "alpha": 1 if index == 0 else 0,
             "uv": "@chouiui.inventory_flipbook", "uv_size": [FRAME_W, FRAME_H],
             "disable_anim_fast_forward": True,
         }
-        if n > 1:
-            # Instant handoff, vanilla-proven pattern (hud_screen.json
-            # anim_item_name_text_alpha_in/out/stay): the step is a REAL
-            # from->to alpha anim with duration 0; the hold is a `wait`.
-            # Constant anims (from == to) stall the chain in-game: the GIF
-            # plays one window and then every carriage blanks.
+        if index > 0:
+            # Visible from its own slot until the loop restarts.
             data[f"{anim}_show"] = {"anim_type": "alpha", "from": 0, "to": 1, "duration": 0, "next": f"@chouiui.{anim}_hold"}
-            data[f"{anim}_hold"] = {"anim_type": "wait", "duration": window, "next": f"@chouiui.{anim}_hide"}
+            data[f"{anim}_hold"] = {"anim_type": "wait", "duration": period - window * index, "next": f"@chouiui.{anim}_hide"}
             data[f"{anim}_hide"] = {"anim_type": "alpha", "from": 1, "to": 0, "duration": 0, "next": f"@chouiui.{anim}_rest"}
-            data[f"{anim}_rest"] = {"anim_type": "wait", "duration": period - window, "next": f"@chouiui.{anim}_show"}
-            # Carriage 0 is already visible (static alpha 1): its first pass
-            # goes straight to hide. The others wait for their slot.
-            data[f"{anim}_wait_first"] = {
-                "anim_type": "wait",
-                "duration": window if index == 0 else window * index,
-                "next": f"@chouiui.{anim}_hide" if index == 0 else f"@chouiui.{anim}_show",
-            }
+            data[f"{anim}_rest"] = {"anim_type": "wait", "duration": window * index, "next": f"@chouiui.{anim}_show"}
+            data[f"{anim}_wait_first"] = {"anim_type": "wait", "duration": window * index, "next": f"@chouiui.{anim}_show"}
             image["anims"] = [f"@chouiui.{anim}_wait_first"]
         controls.append({f"sheet_image_{index:02d}": image})
+    # One layer per carriage, so a later one always covers the earlier ones.
+    # Lifting the whole screen by n keeps every other element's order.
+    data["java_bg_animated"]["layer"] = 2 - n
+    lines["lines_image"]["layer"] = n + 1
     controls.append(lines)
+    for name, key in (("override_inventory.json", "chouiui_inventory_content"),
+                      ("override_inventory_pocket.json", "chouiui_pocket_inventory_content")):
+        other = os.path.join(pack_dir, "ui", "chouiui", name)
+        with open(other, encoding="utf-8") as f: screen = json.load(f)
+        screen[key]["layer"] = n
+        with open(other, "w", encoding="utf-8") as f: json.dump(screen, f, indent=2, ensure_ascii=False)
     with open(path, "w", encoding="utf-8") as f: json.dump(data, f, indent=2, ensure_ascii=False)
 
 def patch_manifest(pack_dir, frame_count, fps, gif_stem):
